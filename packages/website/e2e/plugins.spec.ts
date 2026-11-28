@@ -138,6 +138,7 @@ test("ranks plugins on browse pages by installs in a window, by newest, or by la
 }) => {
   await page.goto("/plugins/all");
   await expect(page.getByRole("heading", { level: 1, name: /^All plugins/ })).toBeVisible();
+  await waitForHydration(page);
   await expect(page.getByRole("link", { name: "Most installed" })).toHaveAttribute(
     "aria-current",
     "page",
