@@ -1,5 +1,31 @@
 # Changelog
 
+## 2.2.6-beta.1 - 2026-11-28
+
+- **Switch providers mid-chat.** Take your Bot or Work conversation to another provider and review the new session’s permissions before switching.
+- **Background work.** See and stop supported agents’ background tasks and heartbeats from the chat. ([#6220](https://github.com/getpaseo/paseo/pull/6220) by [@fxlelouarn](https://github.com/fxlelouarn)) ([#10097](https://github.com/getpaseo/paseo/pull/10097))
+- **Turn and session stats.** See timing and, where the provider reports them, token usage and cost. ([#10496](https://github.com/getpaseo/paseo/pull/10496))
+- **Mobile reading position.** Keep reading the same reply when older messages load on iOS and Android. ([#8717](https://github.com/getpaseo/paseo/pull/8717))
+
+### Added
+
+- Browse and manage plugins from the in-app gallery. ([#9752](https://github.com/getpaseo/paseo/pull/9752))
+- Start a workspace in an existing Git worktree. ([#10190](https://github.com/getpaseo/paseo/pull/10190))
+
+### Changed
+
+- Choose how tool calls appear in a chat, including a summary of the latest call.
+- New Hosts start with browser tools disabled. Saved Host and Project preferences still apply.
+
+### Fixed
+
+- Start a fresh Bot session directly from the chat menu or by pressing Enter on `/new`. Tab completes the command and keeps the draft open.
+- Fork long conversations with an excerpt that marks omitted history and retains both ends of large messages when space permits.
+- Keep the selected Claude model across turns and show when Claude reports a fallback.
+- Show Host names on Work session rows when multiple Hosts are selected and Show Host is enabled.
+- Queue channel follow-ups when the Host cannot steer the current turn. ([#79](https://github.com/longbkit/clisbot/pull/79) by [@longbkit](https://github.com/longbkit))
+- Retry transient Hub database timeouts when processing channel messages. ([#82](https://github.com/longbkit/clisbot/pull/82) by [@longbkit](https://github.com/longbkit))
+
 ## 2.2.5 - 2026-11-14
 
 ### Added

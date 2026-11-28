@@ -1,5 +1,31 @@
 # Changelog
 
+## 2.2.6-beta.1 - 2026-11-28
+
+- **在对话中切换服务商。** 将 Bot 或 Work 对话切换到另一服务商，并在切换前确认新会话的权限。
+- **后台任务。** 在聊天中查看和停止受支持智能体的后台任务和心跳。 ([#6220](https://github.com/getpaseo/paseo/pull/6220) by [@fxlelouarn](https://github.com/fxlelouarn)) ([#10097](https://github.com/getpaseo/paseo/pull/10097))
+- **回合与会话统计。** 查看耗时，以及服务商提供的用量和费用。 ([#10496](https://github.com/getpaseo/paseo/pull/10496))
+- **移动端阅读位置。** 在 iOS 和 Android 加载较早消息时，当前阅读的位置保持稳定。 ([#8717](https://github.com/getpaseo/paseo/pull/8717))
+
+### 新增
+
+- 通过应用内插件库浏览和管理插件。 ([#9752](https://github.com/getpaseo/paseo/pull/9752))
+- 在已有的 Git 工作树中启动工作区。 ([#10190](https://github.com/getpaseo/paseo/pull/10190))
+
+### 变更
+
+- 选择聊天中工具调用的显示方式，包括仅显示最近一次调用的摘要。
+- 新 Host 默认关闭浏览器工具。已保存的 Host 和项目设置继续生效。
+
+### 修复
+
+- 从聊天菜单直接开启新的 Bot 会话，或输入 `/new` 后按 Enter。Tab 可补全命令并保留草稿。
+- 分叉长对话时使用节选，并标明省略的历史；空间足够时保留长消息的开头和结尾。
+- 在回合之间保留选定的 Claude 模型，并在 Claude 报告回退时显示提示。
+- 选中多个 Host 并开启显示 Host 时，在 Work 会话行上显示 Host 名称。
+- 当 Host 无法在当前回合接收追加指令时，频道后续消息会进入队列。 ([#79](https://github.com/longbkit/clisbot/pull/79) by [@longbkit](https://github.com/longbkit))
+- Hub 处理频道消息时，会在数据库发生临时超时后重试。 ([#82](https://github.com/longbkit/clisbot/pull/82) by [@longbkit](https://github.com/longbkit))
+
 ## 0.17.4 - 2026-11-23
 
 ### 修复
