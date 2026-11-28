@@ -1,6 +1,6 @@
 {
   "name": "@clisbot/app",
-  "version": "2.2.5",
+  "version": "2.2.6-beta.1",
   "private": true,
   "main": "index.ts",
   "scripts": {

@@ -1,6 +1,6 @@
 {
   "name": "@clisbot/client",
-  "version": "2.2.5",
+  "version": "2.2.6-beta.1",
   "description": "Clisbot client SDK package",
   "license": "Apache-2.0",
   "files": [
@@ -53,9 +53,9 @@
     "measure:diff-materialization": "tsx scripts/measure-diff-materialization.ts"
   },
   "dependencies": {
-    "@clisbot/device-access": "2.2.5",
-    "@clisbot/protocol": "2.2.5",
-    "@clisbot/relay": "2.2.5",
+    "@clisbot/device-access": "2.2.6-beta.1",
+    "@clisbot/protocol": "2.2.6-beta.1",
+    "@clisbot/relay": "2.2.6-beta.1",
     "base64-js": "^1.5.1",
     "ws": "^8.20.0",
     "zod": "^4.4.3"

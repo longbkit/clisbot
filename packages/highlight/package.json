@@ -1,6 +1,6 @@
 {
   "name": "@clisbot/highlight",
-  "version": "2.2.5",
+  "version": "2.2.6-beta.1",
   "license": "Apache-2.0",
   "files": [
     "dist",

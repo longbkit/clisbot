@@ -1,6 +1,6 @@
 {
   "name": "@clisbot/protocol",
-  "version": "2.2.5",
+  "version": "2.2.6-beta.1",
   "description": "Clisbot shared protocol schemas and wire types",
   "license": "Apache-2.0",
   "files": [

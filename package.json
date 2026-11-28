@@ -1,6 +1,6 @@
 {
   "name": "clisbot-workspace",
-  "version": "2.2.5",
+  "version": "2.2.6-beta.1",
   "private": true,
   "description": "Clisbot: voice-controlled development environment for local AI coding agents",
   "keywords": [
