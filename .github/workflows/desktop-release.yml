@@ -470,7 +470,8 @@ jobs:
           scope: "@boudra"
 
       - name: Install JS dependencies
-        run: node scripts/npm-retry.mjs ci
+        # The sparse checkout only uses the JavaScript manifest tools.
+        run: node scripts/npm-retry.mjs ci --ignore-scripts
         env:
           NODE_AUTH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 

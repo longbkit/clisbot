@@ -668,6 +668,17 @@ test("desktop release creates release-manifests before entering it and uses the 
   assert.match(workflow, /mkdir -p release-manifests\s*\n\s+cd release-manifests/);
 });
 
+test("manifest-only sparse checkouts install dependencies without native package scripts", () => {
+  for (const [file, job] of [
+    ["desktop-release.yml", "finalize-rollout"],
+    ["desktop-rollout.yml", "stamp"],
+  ]) {
+    const workflow = readFileSync(new URL(`.github/workflows/${file}`, repoRoot), "utf8");
+    const steps = jobBlocks(workflow).get(job).join("\n");
+    assert.match(steps, /run: node scripts\/npm-retry\.mjs ci --ignore-scripts$/m);
+  }
+});
+
 test("macOS release xcrun wrapper retries transient stapling and notarization failures without rebuilding", async (t) => {
   const wrapperSource = readFileSync(new URL("scripts/macos-xcrun-retry.sh", repoRoot), "utf8");
   const networkLostError =
