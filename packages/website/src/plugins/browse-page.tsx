@@ -267,34 +267,31 @@ function SortTabs({ query }: { query: BrowseQuery }) {
     <WindowSwitch current={query.window} hrefs={windowHrefs} />
   );
   return (
-    <div>
-      <div className="flex items-baseline justify-between gap-6 border-b border-white/10">
-        <div className="flex gap-6">
-          <a
-            href={localize(browseHref({ ...query, sort: "installs" }))}
-            aria-current={query.sort === "installs" ? "page" : undefined}
-            className={query.sort === "installs" ? TAB_ON : TAB_OFF}
-          >
-            {t("plugins.mostInstalled")}
-          </a>
-          <a
-            href={localize(browseHref({ ...query, sort: "new" }))}
-            aria-current={query.sort === "new" ? "page" : undefined}
-            className={query.sort === "new" ? TAB_ON : TAB_OFF}
-          >
-            {t("plugins.newest")}
-          </a>
-          <a
-            href={localize(browseHref({ ...query, sort: "updated" }))}
-            aria-current={query.sort === "updated" ? "page" : undefined}
-            className={query.sort === "updated" ? TAB_ON : TAB_OFF}
-          >
-            {t("plugins.recentlyUpdated")}
-          </a>
-        </div>
-        {windowSwitch && <div className="hidden pb-2 sm:block">{windowSwitch}</div>}
+    <div className="sm:flex sm:items-baseline sm:justify-between sm:gap-6 sm:border-b sm:border-white/10">
+      <div className="flex gap-6 border-b border-white/10 sm:border-0">
+        <a
+          href={localize(browseHref({ ...query, sort: "installs" }))}
+          aria-current={query.sort === "installs" ? "page" : undefined}
+          className={query.sort === "installs" ? TAB_ON : TAB_OFF}
+        >
+          {t("plugins.mostInstalled")}
+        </a>
+        <a
+          href={localize(browseHref({ ...query, sort: "new" }))}
+          aria-current={query.sort === "new" ? "page" : undefined}
+          className={query.sort === "new" ? TAB_ON : TAB_OFF}
+        >
+          {t("plugins.newest")}
+        </a>
+        <a
+          href={localize(browseHref({ ...query, sort: "updated" }))}
+          aria-current={query.sort === "updated" ? "page" : undefined}
+          className={query.sort === "updated" ? TAB_ON : TAB_OFF}
+        >
+          {t("plugins.recentlyUpdated")}
+        </a>
       </div>
-      {windowSwitch && <div className="mt-4 sm:hidden">{windowSwitch}</div>}
+      {windowSwitch && <div className="mt-4 sm:mt-0 sm:pb-2">{windowSwitch}</div>}
     </div>
   );
 }

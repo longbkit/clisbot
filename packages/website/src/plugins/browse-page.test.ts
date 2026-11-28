@@ -39,6 +39,11 @@ function ids(html: string) {
 }
 
 describe("plugin browse pagination", () => {
+  it("renders one install-window control before responsive styles load", async () => {
+    const html = await render(base);
+    expect(html.match(/aria-label="plugins\.window\.label"/g)).toHaveLength(1);
+  });
+
   it("serves every result exactly once through stable page links", async () => {
     const pages = await Promise.all([
       render(base),
