@@ -372,10 +372,10 @@ test.describe("Navigation V2 Chats skeleton (D7)", () => {
       const seeded = await seedHost(daemon);
       const folder = SHOTS ?? info.outputPath("shots");
       mkdirSync(folder, { recursive: true });
-      // Chat and Bot lists from this Host wait until the test lets them through.
+      // Keep both the worker Host and the seeded Host from answering before the skeleton is measured.
       const hold = await controlListings(
         page,
-        [wsRoutePatternForPort(String(daemon.port))],
+        [daemonWsRoutePattern(), wsRoutePatternForPort(String(daemon.port))],
         "hold",
       );
       try {

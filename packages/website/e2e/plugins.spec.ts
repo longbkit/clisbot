@@ -4,11 +4,13 @@ import registry from "./registry.fixture.json" with { type: "json" };
 import { CATEGORIES } from "../src/plugins/categories";
 import copy from "../src/i18n/resources/en.json" with { type: "json" };
 
-// Registry fixtures retain real avatar and thumbnail URLs. Their remote servers do
+// Registry images can load directly or through the thumbnail proxy. Their remote servers do
 // not participate in the local directory, hydration or no-JavaScript journeys.
 test.beforeEach(async ({ page }) => {
   await page.route(
-    /^https:\/\/(?:github\.com|(?:avatars|raw)\.githubusercontent\.com)\//,
+    (url) =>
+      url.pathname.startsWith("/plugins/thumb/") ||
+      /^https:\/\/(?:github\.com|(?:avatars|raw)\.githubusercontent\.com)\//.test(url.href),
     (route) => {
       if (route.request().resourceType() !== "image") return route.fallback();
       return route.fulfill({
