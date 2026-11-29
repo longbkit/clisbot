@@ -451,6 +451,20 @@ test("CI and desktop packaging verify release branches isolated from main traffi
   }
 });
 
+test("both iOS release workflows distribute to the TestFlight group linked from the README", () => {
+  for (const [file, job] of [
+    ["release-mobile.yml", "distribute_ios"],
+    ["release-ios-beta.yml", "distribute_ios_beta"],
+  ]) {
+    const source = readFileSync(new URL(`packages/app/.eas/workflows/${file}`, repoRoot), "utf8");
+    const distribution = jobBlocks(source).get(job).join("\n");
+    assert.match(
+      distribution,
+      /^      external_groups:\n        - Clisbot Public Beta\n      submit_beta_review: true$/m,
+    );
+  }
+});
+
 test("stable iOS releases upload once and distribute to external testers before App Store review", () => {
   const source = readFileSync(
     new URL("packages/app/.eas/workflows/release-mobile.yml", repoRoot),
@@ -466,7 +480,6 @@ test("stable iOS releases upload once and distribute to external testers before 
   const [distributionId, distributionLines] = uploads[0];
   const distribution = distributionLines.join("\n");
   assert.match(distribution, /^    type: testflight$/m);
-  assert.match(distribution, /external_groups:\s*\n\s+- Clisbot Beta/);
   assert.match(distribution, /^      submit_beta_review: true$/m);
 
   const review = jobs.get("submit_ios_for_review").join("\n");

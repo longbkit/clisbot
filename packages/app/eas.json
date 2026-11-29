@@ -49,7 +49,10 @@
   },
   "submit": {
     "production": {
-      "ios": {},
+      "ios": {
+        "ascAppId": "6824621764",
+        "appleTeamId": "49C5VVUT9N"
+      },
       "android": {
         "track": "production",
         "releaseStatus": "completed"

@@ -31,7 +31,7 @@ jobs:
       build_id: ${{ needs.build_ios.outputs.build_id }}
       profile: production
       external_groups:
-        - Clisbot Beta
+        - Clisbot Public Beta
       submit_beta_review: true
 
   submit_android:
