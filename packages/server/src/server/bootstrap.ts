@@ -236,10 +236,12 @@ import {
   GLOBAL_PROVIDER_SNAPSHOT_KEY,
   type ProviderSnapshotTransition,
 } from "./agent/provider-snapshot-manager.js";
-import { AgentResidencyConfigSchema } from "@clisbot/protocol/messages";
+import {
+  AgentResidencyConfigSchema,
+  type AgentResidencyConfig,
+} from "@clisbot/protocol/agent-residency";
 import type {
   AgentProfile,
-  AgentResidencyConfig,
   AgentSkillSelection,
   FirstAgentContext,
   PluginSource,

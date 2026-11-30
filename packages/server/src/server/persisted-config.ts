@@ -22,7 +22,7 @@ import { PluginIdSchema, PluginSourceSchema } from "@clisbot/protocol/plugin-con
 import { TerminalProfileSchema } from "@clisbot/protocol/terminal-profile";
 import { ClisbotServicePortAllocationSchema } from "@clisbot/protocol/clisbot-config-schema";
 import { MutableManagedAccessConfigSchema } from "@clisbot/protocol/managed-access";
-import { AgentResidencyConfigSchema } from "@clisbot/protocol/messages";
+import { AgentResidencyConfigSchema } from "@clisbot/protocol/agent-residency";
 
 export const LogLevelSchema = z.enum(["trace", "debug", "info", "warn", "error", "fatal"]);
 export const LogFormatSchema = z.enum(["pretty", "json"]);
