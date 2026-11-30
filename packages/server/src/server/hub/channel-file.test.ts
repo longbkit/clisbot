@@ -1,9 +1,24 @@
 import { afterEach, expect, it } from "vitest";
 import { createHash } from "node:crypto";
-import { mkdtemp, mkdir, readFile, readdir, rm, symlink, writeFile } from "node:fs/promises";
+import {
+  mkdtemp,
+  mkdir,
+  readFile,
+  readdir,
+  rm,
+  symlink,
+  utimes,
+  writeFile,
+} from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { readChannelFileChunk, writeChannelFileChunk } from "./channel-file.js";
+import {
+  CHANNEL_FILE_RETENTION_MS,
+  pruneChannelFiles,
+  readChannelFileChunk,
+  startChannelFileCleanup,
+  writeChannelFileChunk,
+} from "./channel-file.js";
 
 const roots: string[] = [];
 afterEach(async () => {
@@ -81,11 +96,12 @@ async function homeFixture() {
   return home;
 }
 const fileId = "f".repeat(64);
-function chunksOf(bytes: Buffer, fileName = "PUS_25.11.csv", size = 512 * 1024) {
+function chunksOf(bytes: Buffer, fileName = "PUS_25.11.csv", id = fileId) {
+  const size = 512 * 1024;
   const chunks = [];
   for (let offset = 0; offset < bytes.length || offset === 0; offset += size) {
     chunks.push({
-      fileId,
+      fileId: id,
       fileName,
       size: bytes.length,
       offset,
@@ -148,4 +164,63 @@ it("keeps a name that uses all 255 bytes, and never interleaves two attempts at 
   expect(done.value.path).toBe(path.join(home, "uploads", "channel", fileId, longName));
   expect(await readFile(done.value.path!)).toEqual(bytes);
   expect(await readdir(path.join(home, "uploads", "channel"))).toEqual([fileId]);
+});
+
+const DAY_MS = 24 * 60 * 60 * 1000;
+
+/** Make `entry` look last written `days` ago. */
+async function age(entry: string, days: number) {
+  const then = new Date(Date.now() - days * DAY_MS);
+  await utimes(entry, then, then);
+}
+
+it("removes channel files and abandoned partial files after a week, and nothing else", async () => {
+  const home = await homeFixture();
+  const channel = path.join(home, "uploads", "channel");
+  const [oldId, freshId, partId] = ["a", "b", "c"].map((c) => c.repeat(64));
+  for (const id of [oldId, freshId]) {
+    await writeChannelFileChunk(home, chunksOf(Buffer.from("x"), "x.csv", id)[0]!);
+  }
+  await writeChannelFileChunk(home, chunksOf(Buffer.alloc(700_000), "part.csv", partId)[0]!);
+  await mkdir(path.join(channel, "not-a-channel-file"));
+  await writeFile(path.join(channel, "notes.txt"), "kept");
+  for (const entry of [oldId!, `${partId}.part`, partId!, "not-a-channel-file", "notes.txt"]) {
+    await age(path.join(channel, entry), 8);
+  }
+
+  expect(await pruneChannelFiles(home)).toBe(3);
+  expect((await readdir(channel)).sort()).toEqual([freshId, "not-a-channel-file", "notes.txt"]);
+  expect(await pruneChannelFiles(path.join(home, "missing-home"))).toBe(0);
+});
+
+it("keeps a file the Hub sent again, and a write that starts in an old directory", async () => {
+  const home = await homeFixture();
+  const channel = path.join(home, "uploads", "channel");
+  const [chunk] = chunksOf(Buffer.from("x"));
+  const done = await writeChannelFileChunk(home, chunk!);
+  await age(path.dirname(done.path!), 8);
+  // A retried prompt names the file again: it is in use, so its age starts over.
+  await writeChannelFileChunk(home, chunk!);
+  expect(await pruneChannelFiles(home)).toBe(0);
+
+  // An attempt left only its directory, a week ago; a new attempt writes into it.
+  const otherId = "d".repeat(64);
+  await mkdir(path.join(channel, otherId));
+  await age(path.join(channel, otherId), 8);
+  const [first, second] = chunksOf(Buffer.alloc(700_000, 1), "later.csv", otherId);
+  await writeChannelFileChunk(home, first!);
+  expect(await pruneChannelFiles(home)).toBe(0);
+  const finished = await writeChannelFileChunk(home, second!);
+  expect((await readFile(finished.path!)).length).toBe(700_000);
+});
+
+it("cleans up when the daemon starts, and stopping waits for the run", async () => {
+  const home = await homeFixture();
+  const done = await writeChannelFileChunk(home, chunksOf(Buffer.from("x"))[0]!);
+  await age(path.dirname(done.path!), CHANNEL_FILE_RETENTION_MS / DAY_MS + 1);
+  const errors: unknown[] = [];
+  const stop = startChannelFileCleanup({ clisbotHome: home, onError: (e) => errors.push(e) });
+  await stop();
+  expect(await readdir(path.join(home, "uploads", "channel"))).toEqual([]);
+  expect(errors).toEqual([]);
 });
