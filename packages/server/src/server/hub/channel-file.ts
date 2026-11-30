@@ -72,9 +72,31 @@ export interface ChannelFileWriteChunk {
  * `<clisbotHome>/uploads/channel/<fileId>/<name>`, beside the app's uploads;
  * `fileId` is fixed per file, so a retried prompt names the same path and a
  * finished file is not written twice. Chunks arrive in order from offset 0
- * into a `.part` file, renamed once complete.
+ * into `<fileId>.part` beside the file's directory, renamed once complete; the
+ * name may already use all 255 bytes a file name allows, so the partial file
+ * is not named after it. Chunks of one file are written one at a time.
  */
-export async function writeChannelFileChunk(
+export function writeChannelFileChunk(
+  clisbotHome: string,
+  chunk: ChannelFileWriteChunk,
+): Promise<{ receivedBytes: number; path: string | null }> {
+  const previous = channelFileWrites.get(chunk.fileId) ?? Promise.resolve();
+  const current = previous.then(() => writeChunk(clisbotHome, chunk));
+  const settled = current.then(
+    () => undefined,
+    () => undefined,
+  );
+  channelFileWrites.set(chunk.fileId, settled);
+  void settled.finally(() => {
+    if (channelFileWrites.get(chunk.fileId) === settled) channelFileWrites.delete(chunk.fileId);
+  });
+  return current;
+}
+
+/** The last write queued per `fileId`, so two attempts never interleave their chunks. */
+const channelFileWrites = new Map<string, Promise<void>>();
+
+async function writeChunk(
   clisbotHome: string,
   chunk: ChannelFileWriteChunk,
 ): Promise<{ receivedBytes: number; path: string | null }> {
@@ -84,11 +106,12 @@ export async function writeChannelFileChunk(
   if (bytes.length > CHANNEL_FILE_WRITE_CHUNK_BYTES)
     throw new Error("Channel file chunk is too large");
   if (chunk.offset + bytes.length > chunk.size) throw new Error("Channel file chunk past its end");
-  const directory = path.join(clisbotHome, "uploads", "channel", chunk.fileId);
+  const channelUploads = path.join(clisbotHome, "uploads", "channel");
+  const directory = path.join(channelUploads, chunk.fileId);
   const finalPath = path.join(directory, sanitizeFileName(chunk.fileName));
   const finished = await sizeOf(finalPath);
   if (finished === chunk.size) return { receivedBytes: chunk.size, path: finalPath };
-  const partPath = `${finalPath}.part`;
+  const partPath = path.join(channelUploads, `${chunk.fileId}.part`);
   if (chunk.offset === 0) await mkdir(directory, { recursive: true });
   else if ((await sizeOf(partPath)) !== chunk.offset)
     throw new Error("Channel file chunk out of order; send the file again from the start");

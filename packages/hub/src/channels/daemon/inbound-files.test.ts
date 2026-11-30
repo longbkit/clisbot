@@ -6,6 +6,7 @@ import { afterAll, beforeAll, describe, it } from "vitest";
 import { CHANNEL_FILE_WRITE_MAX_BYTES } from "@clisbot/protocol/channel-files";
 import {
   HOST_TOO_OLD,
+  HostRefusedFileError,
   NOT_ON_HUB,
   stageInboundFiles,
   type InboundFileHost,
@@ -152,5 +153,48 @@ describe("an inbound attachment staged for the Agent's Host", () => {
     const two = await stageInboundFiles(text, { agentId: "two", downloadsDir: downloads, host });
     assert.equal(one, again, "a retry is the same request");
     assert.notEqual(one, two);
+  });
+
+  it("says why the Host refused a file and still sends the rest of the prompt", async () => {
+    const refused = join(downloads, "6-1-refused.csv");
+    const kept = join(downloads, "6-2-kept.csv");
+    await writeFile(refused, "r\n");
+    await writeFile(kept, "k\n");
+    const { host, files } = remoteHost();
+    const write = host.write;
+    host.write = async (chunk) => {
+      if (chunk.fileName.endsWith("refused.csv"))
+        throw new HostRefusedFileError("ENOSPC: no space left on device\nat write");
+      return write(chunk);
+    };
+    const text = `${line(1, "refused.csv", 2, refused)}\n${line(2, "kept.csv", 2, kept)}`;
+    const staged = await stageInboundFiles(text, {
+      agentId: "agent",
+      downloadsDir: downloads,
+      host,
+    });
+    const [keptPath] = [...files.keys()];
+    assert.equal(
+      staged,
+      "1. refused.csv (document, 2 bytes) — not sent: the machine that runs this agent could not save it (ENOSPC: no space left on device)\n" +
+        line(2, "kept.csv", 2, keptPath!),
+    );
+  });
+
+  it("fails the delivery when the Host is lost mid-file, so it is retried", async () => {
+    const file = join(downloads, "7-1-lost.csv");
+    await writeFile(file, "l\n");
+    const { host } = remoteHost();
+    host.write = async () => {
+      throw new Error("RPC channel.file.write.request timed out after 30000ms");
+    };
+    await assert.rejects(
+      stageInboundFiles(line(1, "lost.csv", 2, file), {
+        agentId: "agent",
+        downloadsDir: downloads,
+        host,
+      }),
+      /timed out/,
+    );
   });
 });

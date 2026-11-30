@@ -35,6 +35,15 @@ export interface DaemonSessionProtocolOptions {
 
 const DEFAULT_RPC_TIMEOUT_MS = 30_000;
 
+/** The daemon answered the call with `rpc_error`: it refused, rather than the
+ * call being lost to a timeout or a closed transport. */
+export class DaemonRpcRefusedError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "DaemonRpcRefusedError";
+  }
+}
+
 /** Wrap one session message in the envelope both transports carry. */
 export function sessionFrame(message: Record<string, unknown>): string {
   return JSON.stringify({ type: "session", message });
@@ -133,7 +142,9 @@ export class DaemonSessionProtocol {
     const type = typeof frame["type"] === "string" ? frame["type"] : "";
     if (type === "rpc_error") {
       const payload = isRecord(frame["payload"]) ? frame["payload"] : {};
-      entry.reject(new Error(stringOrUndefined(payload["error"]) ?? "daemon RPC error"));
+      entry.reject(
+        new DaemonRpcRefusedError(stringOrUndefined(payload["error"]) ?? "daemon RPC error"),
+      );
       return;
     }
     const payload = frame["payload"] ?? frame;

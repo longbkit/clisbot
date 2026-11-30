@@ -81,12 +81,12 @@ async function homeFixture() {
   return home;
 }
 const fileId = "f".repeat(64);
-function chunksOf(bytes: Buffer, size = 512 * 1024) {
+function chunksOf(bytes: Buffer, fileName = "PUS_25.11.csv", size = 512 * 1024) {
   const chunks = [];
   for (let offset = 0; offset < bytes.length || offset === 0; offset += size) {
     chunks.push({
       fileId,
-      fileName: "PUS_25.11.csv",
+      fileName,
       size: bytes.length,
       offset,
       data: bytes.subarray(offset, offset + size).toString("base64"),
@@ -129,4 +129,23 @@ it("refuses a chunk out of order, a file over the limit and a name that climbs o
     fileName: "../../outside.txt",
   });
   expect(climbed.path).toBe(path.join(home, "uploads", "channel", fileId, "outside.txt"));
+});
+
+it("keeps a name that uses all 255 bytes, and never interleaves two attempts at one file", async () => {
+  const home = await homeFixture();
+  const longName = `${"n".repeat(251)}.csv`;
+  const bytes = Buffer.alloc(700_000, 7);
+  const [first, second] = chunksOf(bytes, longName);
+  // A retry starts over while the first attempt is still writing: each chunk
+  // runs after the one queued before it, so the file comes out whole.
+  const results = await Promise.allSettled([
+    writeChannelFileChunk(home, first!),
+    writeChannelFileChunk(home, first!),
+    writeChannelFileChunk(home, second!),
+  ]);
+  expect(results.map((result) => result.status)).toEqual(["fulfilled", "fulfilled", "fulfilled"]);
+  const done = results[2] as PromiseFulfilledResult<{ path: string | null }>;
+  expect(done.value.path).toBe(path.join(home, "uploads", "channel", fileId, longName));
+  expect(await readFile(done.value.path!)).toEqual(bytes);
+  expect(await readdir(path.join(home, "uploads", "channel"))).toEqual([fileId]);
 });

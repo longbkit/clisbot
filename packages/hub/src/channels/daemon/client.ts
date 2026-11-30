@@ -18,7 +18,8 @@ import {
   sendNamingSteerTurn,
   type SteerTargetStore,
 } from "./steer-target.js";
-import { stageInboundFiles, type InboundFileHost } from "./inbound-files.js";
+import { HostRefusedFileError, stageInboundFiles, type InboundFileHost } from "./inbound-files.js";
+import { DaemonRpcRefusedError } from "./session-protocol.js";
 import type { DaemonSessionChannel } from "../../daemons/protocol.js";
 import { discoverLocalDaemon, type DaemonDiscoveryResult } from "./discovery.js";
 import type { HostTimelineSubscription } from "./host-timeline-subscription.js";
@@ -405,7 +406,12 @@ function createFacade(
       return asRecord(socket.serverInfo?.["features"])?.["channelFileWrite"] === true;
     },
     write: async (chunk) => {
-      const result = asRecord(await socket.call("channel.file.write.request", chunk));
+      const answer = await socket.call("channel.file.write.request", chunk).catch((error) => {
+        throw error instanceof DaemonRpcRefusedError
+          ? new HostRefusedFileError(error.message)
+          : error;
+      });
+      const result = asRecord(answer);
       const { receivedBytes, path } = result ?? {};
       if (typeof receivedBytes !== "number" || (path !== null && typeof path !== "string"))
         throw new Error("Invalid Host file write response");

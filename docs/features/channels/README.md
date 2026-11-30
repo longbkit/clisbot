@@ -151,12 +151,18 @@ file.
 So before any prompt goes out, the Host client (`channels/daemon/client.ts`
 `sendAgentMessage`) writes each listed file to the Host with
 `channel.file.write.request` (512 KiB base64 chunks, in order) and rewrites its
-line to the Host's copy, `<CLISBOT_HOME>/uploads/channel/<fileId>/<name>`.
+line to the Host's copy, `<CLISBOT_HOME>/uploads/channel/<fileId>/<name>`. The
+partial file is `uploads/channel/<fileId>.part`, not `<name>.part`: a name may
+already use all 255 bytes. The Host writes one file's chunks one at a time, so a
+retry that starts over cannot interleave with an attempt still writing.
 `fileId` hashes the Agent, the Hub path, the size and the mtime, so a retried
 prompt names the same Host path and the daemon's receipt sees the same request.
 A file that cannot go says why on its line instead of a path: no longer on the
 Hub, over `CHANNEL_FILE_WRITE_MAX_BYTES` (100 MB, `@clisbot/protocol/channel-files`),
-or a Host without `server_info.features.channelFileWrite` (asked to update).
+a Host without `server_info.features.channelFileWrite` (asked to update), or a
+Host that answered the write with `rpc_error` (no `hub.execute`, a full disk),
+whose reason is quoted. A refusal does not fail the prompt; a write lost to a
+timeout or a dropped Host does, and the delivery is retried.
 Only lines naming a file inside the account's own downloads dir, symlinks
 resolved, are touched: a sender can type a manifest line, and the Hub never
 reads anything else for it. The RPC needs `hub.execute`, and the Host writes

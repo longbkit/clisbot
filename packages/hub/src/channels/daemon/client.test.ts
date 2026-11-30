@@ -127,6 +127,8 @@ class FakeDaemon {
   channelFileRead = true;
   /** Advertise `channelFileWrite`; written files land in `hostFiles`, keyed by Host path. */
   channelFileWrite = false;
+  /** Answer every `channel.file.write.request` with `rpc_error`, as a Host that refuses it. */
+  refuseFileWrites = false;
   readonly hostFiles = new Map<string, Buffer>();
   private readonly partFiles = new Map<string, Buffer>();
   agentProjectId: string | null = "project-channel";
@@ -245,7 +247,7 @@ class FakeDaemon {
         project: { projectKey: this.agentProjectId },
         error: null,
       },
-      ...(message.type === "channel.file.write.request"
+      ...(message.type === "channel.file.write.request" && !this.refuseFileWrites
         ? { "channel.file.write.request": this.writeHostFile(message) }
         : {}),
       "channel.file.read.request": {
@@ -723,6 +725,28 @@ describe("a channel attachment the Hub downloaded, sent to a Host on another mac
         messageId: "msg-file",
       });
       assert.equal(sent().at(-1), prompt);
+    } finally {
+      client.stop();
+      await daemon.close();
+    }
+  });
+
+  it("still sends the prompt, saying why, when the Host refuses the file", async () => {
+    const { daemon, client, sent } = await hostWith(true);
+    daemon.refuseFileWrites = true;
+    try {
+      const { hubPath, text } = await downloaded("refused.csv", Buffer.from("a\n"));
+      await client.sendAgentMessage("agent-1", text, {
+        steer: true,
+        source: channelSource,
+        messageId: "msg-refused-file",
+      });
+      const prompt = sent().at(-1)!;
+      assert.equal(prompt.includes(hubPath), false);
+      assert.match(
+        prompt,
+        /1\. refused\.csv \(document, 2 bytes\) — not sent: the machine that runs this agent could not save it \(fake daemon: unhandled channel\.file\.write\.request\)/,
+      );
     } finally {
       client.stop();
       await daemon.close();

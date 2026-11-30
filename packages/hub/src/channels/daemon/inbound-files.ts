@@ -32,6 +32,19 @@ export interface InboundFileHost {
   }): Promise<{ receivedBytes: number; path: string | null }>;
 }
 
+/**
+ * The Host answered a write with an error (no `hub.execute`, a full disk, an
+ * unknown Agent). Retrying would get the same answer, so the file's line says
+ * why and the prompt still goes. A call lost to a timeout or a dropped Host is
+ * not this: it fails the delivery, which retries.
+ */
+export class HostRefusedFileError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "HostRefusedFileError";
+  }
+}
+
 export const NOT_ON_HUB = "not sent: the file is no longer on the Hub";
 export const HOST_TOO_OLD =
   "not sent: update Clisbot on the machine that runs this agent so it can receive channel files";
@@ -103,8 +116,13 @@ async function stageOne(
   const fileId = createHash("sha256")
     .update(JSON.stringify([options.agentId, file.path, file.size, file.modifiedMs]))
     .digest("hex");
-  const hostPath = await writeToHost(file, fileId, options);
-  return `→ ${hostPath}`;
+  try {
+    return `→ ${await writeToHost(file, fileId, options)}`;
+  } catch (error) {
+    if (!(error instanceof HostRefusedFileError)) throw error;
+    const reason = error.message.split("\n")[0]!.slice(0, 200);
+    return `— not sent: the machine that runs this agent could not save it (${reason})`;
+  }
 }
 
 /** Send the file in order from offset 0; the last answer names the Host path. */
