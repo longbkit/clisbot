@@ -22,6 +22,7 @@ import { PluginIdSchema, PluginSourceSchema } from "@clisbot/protocol/plugin-con
 import { TerminalProfileSchema } from "@clisbot/protocol/terminal-profile";
 import { ClisbotServicePortAllocationSchema } from "@clisbot/protocol/clisbot-config-schema";
 import { MutableManagedAccessConfigSchema } from "@clisbot/protocol/managed-access";
+import { AgentResidencyConfigSchema } from "@clisbot/protocol/messages";
 
 export const LogLevelSchema = z.enum(["trace", "debug", "info", "warn", "error", "fatal"]);
 export const LogFormatSchema = z.enum(["pretty", "json"]);
@@ -394,7 +395,9 @@ export const PersistedConfigSchema = z
         resumeOnStartup: z.boolean().optional(),
         resumePrompt: z.string().optional(),
         catalogRefreshTimeoutMs: z.number().int().positive().max(2_147_483_647).optional(),
+        // COMPAT(agentResidency): read when `residency.idleCloseMinutes` is unset; remove after 2027-06-01.
         closeIdleSessionsAfterMs: z.number().int().nonnegative().max(2_147_483_647).optional(),
+        residency: AgentResidencyConfigSchema.strict().optional(),
         metadataGeneration: AgentMetadataGenerationSchema.optional(),
         skills: z.object({ selection: AgentSkillSelectionSchema.optional() }).strict().optional(),
       })

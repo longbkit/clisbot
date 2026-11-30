@@ -11,7 +11,11 @@ import {
 } from "./agent/idle-runtime-cleanup/index.js";
 import { createTestLogger } from "../test-utils/test-logger.js";
 
-import { fanOutReconciledWorkspaceUpdates, connectIdleRuntimeCleanupConfig } from "./bootstrap.js";
+import {
+  fanOutReconciledWorkspaceUpdates,
+  connectAgentResidencyConfig,
+  connectIdleRuntimeCleanupConfig,
+} from "./bootstrap.js";
 
 test("reconciliation emits workspace updates when observer sync fails", async () => {
   const emittedWorkspaceIds: string[][] = [];
@@ -193,4 +197,92 @@ test("disposing bootstrap's binding stops configuration delivery", async () => {
   host.unsubscribe();
   await host.store.patch({ idleRuntimeCleanup: false });
   expect((await host.sweep()).collected).toHaveLength(1);
+});
+
+// `agents.residency`: bootstrap's binding applies the idle windows and the cap live.
+
+function liveResidencyHost(legacyIdleCloseMs?: number) {
+  const home = mkdtempSync(path.join(tmpdir(), "clisbot-live-residency-"));
+  writeFileSync(path.join(home, "config.json"), JSON.stringify({ version: 1 }));
+  const base = { relay: { enabled: true }, mcp: { injectIntoAgents: false } };
+  const store = new DaemonConfigStore(home, MutableDaemonConfigSchema.parse(base), undefined, {
+    reloadSource: {
+      resolve: (persisted) => ({
+        mutable: MutableDaemonConfigSchema.parse({
+          ...base,
+          ...(persisted.agents?.residency ? { residency: persisted.agents.residency } : {}),
+        }),
+        overrideControlledPaths: [],
+      }),
+    },
+  });
+  const applied: { idleCloseMs: number; maxResidentRuntimes: number | undefined }[] = [];
+  const periods: number[] = [];
+  const unsubscribe = connectAgentResidencyConfig(store, {
+    agentManager: { setResidency: (value) => applied.push(value) },
+    idleRuntimeCleanup: { setIdlePeriodMs: (value) => periods.push(value) },
+    legacyIdleCloseMs,
+  });
+  onTestFinished(() => {
+    unsubscribe();
+    rmSync(home, { recursive: true, force: true });
+  });
+  return { home, store, applied, periods };
+}
+
+test("agents.residency starts from the defaults and the legacy close window", () => {
+  const host = liveResidencyHost(30 * 60_000);
+  expect(host.applied).toEqual([{ idleCloseMs: 30 * 60_000, maxResidentRuntimes: undefined }]);
+  expect(host.periods).toEqual([60 * 60_000]);
+});
+
+test("agents.residency applies a patch live, persists it, and a cleared block returns to defaults", async () => {
+  const host = liveResidencyHost(30 * 60_000);
+  await host.store.patch({
+    residency: { idleCloseMinutes: 10, idleRuntimeCleanupMinutes: 20, maxResidentRuntimes: 30 },
+  });
+  expect(host.applied.at(-1)).toEqual({ idleCloseMs: 10 * 60_000, maxResidentRuntimes: 30 });
+  expect(host.periods.at(-1)).toBe(20 * 60_000);
+  expect(loadPersistedConfig(host.home).agents?.residency).toEqual({
+    idleCloseMinutes: 10,
+    idleRuntimeCleanupMinutes: 20,
+    maxResidentRuntimes: 30,
+  });
+
+  // The block is replaced whole: what it leaves out returns to its default.
+  await host.store.patch({ residency: { maxResidentRuntimes: 40 } });
+  expect(host.applied.at(-1)).toEqual({ idleCloseMs: 30 * 60_000, maxResidentRuntimes: 40 });
+  expect(host.periods.at(-1)).toBe(60 * 60_000);
+  await host.store.patch({ residency: {} });
+  expect(loadPersistedConfig(host.home).agents?.residency).toBeUndefined();
+});
+
+test("agents.residency reloads from config.json without a restart", async () => {
+  const host = liveResidencyHost();
+  writeFileSync(
+    path.join(host.home, "config.json"),
+    JSON.stringify({
+      version: 1,
+      agents: { residency: { idleCloseMinutes: 0, maxResidentRuntimes: 20 } },
+    }),
+  );
+  expect(await host.store.reload()).toEqual({
+    appliedPaths: ["agents.residency"],
+    restartRequiredPaths: [],
+    overrideControlledPaths: [],
+  });
+  expect(host.applied.at(-1)).toEqual({ idleCloseMs: 0, maxResidentRuntimes: 20 });
+});
+
+test("agents.residency refuses values outside its safe bounds", async () => {
+  const host = liveResidencyHost();
+  for (const residency of [
+    { idleCloseMinutes: 2 },
+    { idleRuntimeCleanupMinutes: 1 },
+    { maxResidentRuntimes: 0 },
+    { idleCloseMinutes: 20_000 },
+  ]) {
+    await expect(host.store.patch({ residency })).rejects.toThrow();
+  }
+  expect(host.applied).toHaveLength(1);
 });
