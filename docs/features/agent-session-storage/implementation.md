@@ -116,7 +116,13 @@ therefore fills the budget with rows and held events for that agent, and shows u
 `Session history overloaded: pending provider event count limit exceeded`, not as a write
 error. Grep `daemon.log` for `Session history write is stalled` (after 10 s) and
 `Session event admission failed`; the second names the holder (pending run, steer
-barrier, session queue, write tail).
+barrier, session queue, write tail). The stall line is a warning and nothing restarts on
+it: an overflow ends that agent's turn (`Session history was not saved`), and the agent
+recovers once its held events drain. Each agent logs it at most once a minute, with
+`stalledWritesSinceLastWarning`, and `Session history writes caught up` with `stalledMs`
+when its writes finish. Under host-wide IO pressure every write stalls, and one line per
+write ended a production `daemon.log` in thousands of them. A daemon restart is the wrong
+reaction to stalls: it ends every running turn on the Host, and resuming them adds IO.
 
 Below the manager, the durable write path keeps one stalled session from taking the
 daemon with it:

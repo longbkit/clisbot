@@ -176,6 +176,8 @@ import { buildSessionConfig, extractAttention } from "../persistence-hooks.js";
 const RELOAD_SESSION_CLOSE_TIMEOUT_MS = 3_000;
 const INTERRUPT_SESSION_TIMEOUT_MS = 2_000;
 const TIMELINE_WRITE_STALL_WARNING_MS = 10_000;
+/** One stall warning per agent per this long: under host-wide IO pressure every write stalls. */
+const TIMELINE_WRITE_STALL_REPEAT_MS = 60_000;
 const IMPORTABLE_SESSION_LIST_TIMEOUT_MS = 90_000;
 const STORED_AGENT_CAPABILITIES: AgentCapabilityFlags = {
   supportsStreaming: false,
@@ -1070,6 +1072,11 @@ export class AgentManager {
     return this.durableTimelineStore !== undefined;
   }
   private readonly timelineWriteTails = new Map<string, Promise<void>>();
+  /** Agents whose history writes stalled: when, the last warning, writes stalled since it. */
+  private readonly timelineWriteStalls = new Map<
+    string,
+    { since: number; warnedAt: number; stalledWrites: number }
+  >();
   private readonly timelineWriteErrors = new Map<string, Error>();
   private readonly committedEvents = new CommittedEventOutbox({
     pendingWrite: (agentId) => this.timelineWriteTails.get(agentId),
@@ -8041,22 +8048,42 @@ export class AgentManager {
   }
 
   // A stalled write holds every later delivery for the agent, and its rows keep their budget
-  // slots; make the stall visible before the pending-event budget overflows.
+  // slots; make the stall visible before the pending-event budget overflows. It is a warning
+  // only: nothing restarts on it. Under host-wide IO pressure every write of every agent
+  // stalls, and one line per write flooded daemon.log, adding IO to a disk already behind; so
+  // an agent warns once a minute with the stalled writes since, and once when it catches up.
   private warnWhenTimelineWriteStalls(agentId: string, write: Promise<void>): void {
     const startedAt = Date.now();
-    const timer = setTimeout(() => {
-      this.logger.warn(
-        {
-          agentId,
-          elapsedMs: Date.now() - startedAt,
-          sessionPendingEvents: pendingSessionEvents.sessionEventCount(agentId),
-        },
-        "Session history write is stalled",
-      );
-    }, TIMELINE_WRITE_STALL_WARNING_MS);
+    const timer = setTimeout(
+      () => this.reportTimelineWriteStall(agentId, startedAt),
+      TIMELINE_WRITE_STALL_WARNING_MS,
+    );
     timer.unref?.();
     const clear = () => clearTimeout(timer);
     void write.then(clear, clear);
+  }
+
+  private reportTimelineWriteStall(agentId: string, startedAt: number): void {
+    const now = Date.now();
+    const stall = this.timelineWriteStalls.get(agentId);
+    if (stall && now - stall.warnedAt < TIMELINE_WRITE_STALL_REPEAT_MS) {
+      stall.stalledWrites += 1;
+      return;
+    }
+    this.timelineWriteStalls.set(agentId, {
+      since: stall?.since ?? startedAt,
+      warnedAt: now,
+      stalledWrites: 0,
+    });
+    this.logger.warn(
+      {
+        agentId,
+        elapsedMs: now - startedAt,
+        stalledWritesSinceLastWarning: stall?.stalledWrites ?? 0,
+        sessionPendingEvents: pendingSessionEvents.sessionEventCount(agentId),
+      },
+      "Session history write is stalled",
+    );
   }
 
   private enqueueTimelineWrite(agentId: string, operation: () => Promise<void>): void {
@@ -8076,7 +8103,16 @@ export class AgentManager {
     const tail = previous ? Promise.all([previous, settled]).then(() => undefined) : settled;
     this.timelineWriteTails.set(agentId, tail);
     const observed = tail.then(() => {
-      if (this.timelineWriteTails.get(agentId) === tail) this.timelineWriteTails.delete(agentId);
+      if (this.timelineWriteTails.get(agentId) !== tail) return undefined;
+      this.timelineWriteTails.delete(agentId);
+      const stall = this.timelineWriteStalls.get(agentId);
+      if (stall) {
+        this.timelineWriteStalls.delete(agentId);
+        this.logger.info(
+          { agentId, stalledMs: Date.now() - stall.since },
+          "Session history writes caught up",
+        );
+      }
       return undefined;
     });
     this.trackBackgroundTask(observed);
