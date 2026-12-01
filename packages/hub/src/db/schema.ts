@@ -1982,6 +1982,9 @@ export const channelReplyCapabilities = pgTable(
     }>(),
     /** Null until the create RPC returns the Agent this capability belongs to. */
     agentId: text("agent_id"),
+    /** Handed out only in an `Authorization` header, never in a URL path.
+     * False for a row issued before that (`channels/channel-reply.ts`). */
+    headerOnly: boolean("header_only").default(false).notNull(),
     expiresAt: timestamp("expires_at", { withTimezone: true }).notNull(),
     createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
   },

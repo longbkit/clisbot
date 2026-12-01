@@ -18,6 +18,7 @@ test("backend mode retains auth, management, provider callbacks and tools", () =
     "/api/management/v1/account",
     "/api/daemons/socket",
     "/api/integrations/slack/events",
+    "/mcp/channel",
     "/mcp/channel/token",
     "/agent-executions/run/mcp",
     "/webhook",
