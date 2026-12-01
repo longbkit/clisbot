@@ -1239,6 +1239,12 @@ class StrictHost {
   /** The snapshot calls the agent idle while the Host still holds its run, as
    * the daemon does while a turn starts or closes (`hasInFlightRun`). */
   snapshotIdle = false;
+  /** Refuse every Steer that names a turn with this error, as a provider that cannot steer does. */
+  steerRefusal: string | undefined;
+  /** Every send that reached the Host for a message id, delivered or refused. */
+  attemptsOf(messageId: string): number {
+    return this.attempts.filter((id) => id === messageId).length;
+  }
   readonly delivered: { messageId: string; turn: string | null }[] = [];
   /** Every send that reached the Host, delivered or not. */
   readonly attempts: string[] = [];
@@ -1295,6 +1301,7 @@ class StrictHost {
 
   /** Why a strict Steer naming `expected` is refused before delivery, if it is. */
   private strictRefusal(expected: string | null): string | undefined {
+    if (expected !== null && this.steerRefusal !== undefined) return this.steerRefusal;
     if (expected === null)
       return this.turn === null
         ? undefined
@@ -1610,6 +1617,71 @@ describe("a follow-up the Host refuses to steer", () => {
     flow.flushes.filter(
       ({ admission }) => admission.externalThreadId === message.conversation.threadId,
     );
+
+  it("never steers a queued follow-up again: it waits out turn after turn and goes once when the agent is idle", async () => {
+    // Production (2026-12-01): after a refused Steer the queued message was flushed at every turn
+    // end of an agent that kept starting turns, steered again, refused again ("Active turn changed
+    // before steering could be delivered"), about every 18 s, thousands of Host errors an hour.
+    const say = conversation();
+    const host = new StrictHost();
+    const flow = await hubOver(host);
+    try {
+      await flow.send(say("start the build"));
+      const followUp = say("also check the logs");
+      host.beforeSend = () => {
+        host.startTurn(); // The turn the Hub named ends and another starts before the send lands.
+      };
+      assert.equal((await flow.send(followUp)).result.outcome?.kind, "held");
+      assert.equal(host.attemptsOf(idOf(followUp)), 1);
+
+      // The agent keeps going: each turn end finds it running again.
+      for (let turn = 0; turn < 5; turn += 1) {
+        host.startTurn();
+        await turnEnds(flow);
+        if (flushesOf(flow, followUp).length > 0) await flow.flush();
+      }
+      assert.equal(host.attemptsOf(idOf(followUp)), 1, "no Steer and no send while it runs");
+      assert.deepEqual(host.deliveriesOf(idOf(followUp)), []);
+
+      host.turn = null;
+      await turnEnds(flow);
+      await flow.flush();
+      assert.deepEqual(host.deliveriesOf(idOf(followUp)), [
+        { messageId: idOf(followUp), turn: null },
+      ]);
+      assert.equal(host.attemptsOf(idOf(followUp)), 2, "the refused Steer and the one delivery");
+    } finally {
+      await flow.stop();
+    }
+  });
+
+  it("never steers an agent whose provider cannot steer: later follow-ups wait for it to be idle", async () => {
+    const say = conversation();
+    const host = new StrictHost();
+    host.steerRefusal = "This provider cannot steer this active turn; choose Queue or Interrupt";
+    const flow = await hubOver(host);
+    try {
+      await flow.send(say("start the build"));
+      const first = say("one more thing");
+      assert.equal((await flow.send(first)).result.outcome?.kind, "held");
+      host.turn = null;
+      await turnEnds(flow);
+      await flow.flush();
+      assert.deepEqual(host.deliveriesOf(idOf(first)), [{ messageId: idOf(first), turn: null }]);
+
+      // `first` started a turn. The next follow-up is never sent as a Steer.
+      const second = say("and another");
+      assert.equal((await flow.send(second)).result.outcome?.kind, "held");
+      assert.equal(host.attemptsOf(idOf(second)), 0, "nothing reached the Host while it ran");
+      host.turn = null;
+      await turnEnds(flow);
+      await flow.flush();
+      assert.deepEqual(host.deliveriesOf(idOf(second)), [{ messageId: idOf(second), turn: null }]);
+      assert.equal(host.attemptsOf(idOf(second)), 1);
+    } finally {
+      await flow.stop();
+    }
+  });
 
   it("queues it behind a running turn the Host cannot name, and sends it once as the next turn", async () => {
     // Production: the Host's snapshot called the agent idle while it held a run, so the Hub

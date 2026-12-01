@@ -28,6 +28,9 @@ export interface Delivery {
   /** Admitted when it was held: the send does not run the mention and
    * follow-up gates again (the follow-up window may have closed meanwhile). */
   admitted?: boolean | undefined;
+  /** Queued after a refused Steer: it goes only while the agent is idle, as
+   * the next prompt, and never steers (`bindings/conversation-flow.ts`). */
+  queued?: boolean | undefined;
 }
 
 /** A delivery rendered for the daemon, and what to record once it is taken. */

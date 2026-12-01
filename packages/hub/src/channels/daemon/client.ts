@@ -14,6 +14,7 @@ import { agentMessageRejection } from "./agent-request-refusal.js";
 import {
   createMemorySteerTargets,
   resolveSteerTurn,
+  TurnStillRunningError,
   runningTurnOf,
   sendNamingSteerTurn,
   type SteerTargetStore,
@@ -141,6 +142,9 @@ export interface DaemonConnection {
       attachments?: TextAttachment[];
       source?: InboundMessage;
       messageId?: string;
+      /** Deliver only while the agent is idle, as its next prompt: a running
+       * agent fails the call with `TurnStillRunningError` and nothing is sent. */
+      whenIdle?: boolean;
     },
   ): Promise<void>;
   /** Interrupt the active turn without creating a replacement turn. */
@@ -588,9 +592,11 @@ function createFacade(
         : undefined;
       const namesTurn =
         steer && asRecord(socket.serverInfo?.["features"])?.["hostInputQueue"] === true;
+      // A queued prompt never steers: it goes only while the agent is idle.
+      if (options?.whenIdle === true) await requireIdle(socket, agentId);
       const expectedTurnId = namesTurn
         ? await resolveSteerTurn(steerTargets, agentId, messageId, () =>
-            readRunningTurn(socket, agentId),
+            options?.whenIdle === true ? Promise.resolve(null) : readRunningTurn(socket, agentId),
           )
         : null;
       const request = await identify(
@@ -858,6 +864,14 @@ async function isAgentInProject(
       throw new Error("Invalid daemon workspace pagination.");
     cursors.add(next);
     cursor = next;
+  }
+}
+
+/** Fail with `TurnStillRunningError`, sending nothing, while the agent runs a turn. */
+async function requireIdle(socket: ChannelDaemonSocket, agentId: string): Promise<void> {
+  const payload = asRecord(await socket.call("fetch_agent_request", { agentId }));
+  if (asRecord(payload?.["agent"])?.["status"] === "running") {
+    throw new TurnStillRunningError(agentId);
   }
 }
 

@@ -133,6 +133,12 @@ export class ConversationFlow {
    * began at: the Host holds a run the plane may not know of (one started from
    * the app, or before a restart). What is queued behind it waits for its end. */
   private readonly refusedSteers = new Map<string, number>();
+  /** Agents whose provider cannot steer: a follow-up goes only while they are
+   * idle, and is never sent as a Steer again. */
+  private readonly unsteerableAgents = new Set<string>();
+  /** Bindings holding a message queued after a refused Steer: their next flush
+   * goes only while the agent is idle (`Delivery.queued`). */
+  private readonly queuedBindings = new Set<string>();
   /** Orders sends against turn ends: a turn can end (a fast finish, a failed
    * start) before the send that started it returns. */
   private sequence = 0;
@@ -196,8 +202,10 @@ export class ConversationFlow {
         .catch((error: unknown) => {
           if (error instanceof SteerRefusedError) {
             agentId = error.agentId;
-            // A turn end seen after the send began may be the one that refused it.
-            if ((this.turnEndedAt.get(agentId) ?? 0) < sentAt)
+            if (error.kind === "unsteerable") this.unsteerableAgents.add(agentId);
+            // A turn end seen after the send began may be the one that refused it; a Host
+            // that just said the agent is running leaves no doubt.
+            if (error.kind === "running" || (this.turnEndedAt.get(agentId) ?? 0) < sentAt)
               this.refusedSteers.set(agentId, sentAt);
           }
           throw error;
@@ -425,7 +433,8 @@ export class ConversationFlow {
     if (this.deps.admitHeldFlush === undefined || message.ingressId === undefined) return undefined;
     const routeSettings = conversationSettings(route.defaults);
     // The common Route neither batches nor queues: no read on its hot path.
-    if (!holds(routeSettings) && this.refusedSteers.size === 0) return undefined;
+    const waiting = this.refusedSteers.size + this.unsteerableAgents.size;
+    if (!holds(routeSettings) && waiting === 0) return undefined;
     const agentId = await this.boundAgent(message, route);
     const settings = this.waitingSettings(routeSettings, agentId);
     if (!holds(settings)) return undefined;
@@ -456,10 +465,10 @@ export class ConversationFlow {
     const sent = route && (await this.deps.plane.dispatch(batch.delivery, account, route, flushId));
     if (sent?.deferred !== undefined) return sent.deferred;
     const kind = sent?.outcome?.kind;
+    if (kind === "held") return undefined; // Still behind a running turn: the rows stay held.
+    this.queuedBindings.delete(batch.scope.bindingKey);
     if (kind === "bound" || kind === "steered") {
       await this.scheduler.flushNow(batch.scope);
-    } else if (kind === "held") {
-      // Queued again behind the turn that refused it: the rows stay held.
     } else {
       await this.inbox.fileUndelivered(batch.scope, batch.rows);
     }
@@ -532,9 +541,18 @@ export class ConversationFlow {
       flushId === undefined
         ? await this.inbox.hold(message, route)
         : this.inbox.scopeOf(message, route);
+    // From here the binding's messages go only while the agent is idle, never as a Steer.
+    this.queuedBindings.add(scope.bindingKey);
     await this.scheduler.watch({ scope, settings, agentId, retryOf: flushId });
-    this.deps.logger.info?.("channel steer refused; queued behind the running turn", { agentId });
+    // Once per message: a flush that finds the agent still running waits again silently.
+    if (flushId === undefined)
+      this.deps.logger.info?.("channel steer refused; queued behind the running turn", { agentId });
     return "held until the running turn ends";
+  }
+
+  /** The agent's provider cannot steer: send it follow-ups only while it is idle. */
+  deliversWhenIdle(agentId: string): boolean {
+    return this.unsteerableAgents.has(agentId);
   }
 
   /** A binding whose turn refused a Steer waits for that turn, as `whenBusy: queue` does. */
@@ -542,7 +560,8 @@ export class ConversationFlow {
     settings: ConversationSettings,
     agentId: string | undefined,
   ): ConversationSettings {
-    if (agentId === undefined || !this.refusedSteers.has(agentId)) return settings;
+    if (agentId === undefined) return settings;
+    if (!this.refusedSteers.has(agentId) && !this.unsteerableAgents.has(agentId)) return settings;
     return { ...settings, whenBusy: "queue" };
   }
 
@@ -552,6 +571,8 @@ export class ConversationFlow {
     this.scheduler.stop();
     this.runningTurns.clear();
     this.refusedSteers.clear();
+    this.unsteerableAgents.clear();
+    this.queuedBindings.clear();
     this.turnEndedAt.clear();
     this.sendReturnedAt.clear();
     this.streamSeenAt.clear();
@@ -575,7 +596,12 @@ export class ConversationFlow {
     const messages = this.inbox.read(rows);
     const message = messages.at(-1);
     if (message === undefined) return undefined;
-    return { scope, rows, delivery: { message, held: messages, admitted: true } };
+    const queued = this.queuedBindings.has(scope.bindingKey);
+    return {
+      scope,
+      rows,
+      delivery: { message, held: messages, admitted: true, ...(queued ? { queued } : {}) },
+    };
   }
 
   /** The agent Route that serves the message now, if one does. */
