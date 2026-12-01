@@ -702,8 +702,10 @@ export function createChannelPlane(deps: ChannelPlaneDeps): ChannelPlane {
         readRunningAgentIds,
         ...(deps.turnReconcileMs === undefined ? {} : { reconcileEveryMs: deps.turnReconcileMs }),
       });
+      const flow = conversationFlow;
       bindings = new BindingEngine({
         inbox: conversationFlow.inbox,
+        deliversWhenIdle: (agentId) => flow.deliversWhenIdle(agentId),
         organizationId: deps.organizationId,
         get channelRevisionId() {
           return deps.channelRevisionId ?? null;

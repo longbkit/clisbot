@@ -78,18 +78,46 @@ export function isSteerRefusal(error: unknown): boolean {
 }
 
 /**
- * A channel follow-up the Host refused to steer into the agent's running turn,
- * before the agent saw it. Nothing was delivered and the Host freed the
- * receipt, so the message can wait for that turn to end and be sent then.
+ * Why a follow-up did not reach the agent and waits for its turn to end:
+ * `refused` = the Host refused the Steer (the turn changed, or could not be
+ * named); `unsteerable` = the provider cannot steer at all; `running` = it was
+ * to be delivered only once the agent is idle, and the Host said it is running,
+ * so nothing was sent.
+ */
+export type SteerRefusalKind = "refused" | "unsteerable" | "running";
+
+/**
+ * A channel follow-up that did not reach the agent's running turn, before the
+ * agent saw it. Nothing was delivered and the Host freed the receipt, so the
+ * message waits for that turn to end and goes as the next prompt.
  */
 export class SteerRefusedError extends Error {
+  readonly kind: SteerRefusalKind;
   constructor(
     readonly agentId: string,
     refusal: unknown,
   ) {
     super(refusal instanceof Error ? refusal.message : String(refusal), { cause: refusal });
     this.name = "SteerRefusedError";
+    this.kind = refusalKindOf(refusal);
   }
+}
+
+/** A delivery meant for an idle agent found it running: nothing was sent. */
+export class TurnStillRunningError extends Error {
+  constructor(readonly agentId: string) {
+    super("The agent is still running a turn; the message waits for it to end.");
+    this.name = "TurnStillRunningError";
+  }
+}
+
+function refusalKindOf(refusal: unknown): SteerRefusalKind {
+  if (refusal instanceof TurnStillRunningError) return "running";
+  const message = refusal instanceof Error ? refusal.message : String(refusal);
+  return message.startsWith("This provider cannot steer this active turn") ||
+    message.startsWith("Exact turn steering is disabled on this Host")
+    ? "unsteerable"
+    : "refused";
 }
 
 /** The turn to name: the recorded one, else the Host's, recorded first. */

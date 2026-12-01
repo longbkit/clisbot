@@ -47,7 +47,11 @@ import {
 } from "./follow-up.js";
 import { mayUseChannelRoute } from "../policy/gate.js";
 import { mentionTrigger, type Trigger } from "../rule-trigger.js";
-import { isSteerRefusal, SteerRefusedError } from "../daemon/steer-target.js";
+import {
+  isSteerRefusal,
+  SteerRefusedError,
+  TurnStillRunningError,
+} from "../daemon/steer-target.js";
 import { admitInbound } from "./admission.js";
 import { messagesOf, type BindingInbox, type Delivery, type PreparedDelivery } from "./inbox.js";
 import { deliveryMessageId, renderConversationPrompt } from "./prompt.js";
@@ -137,6 +141,9 @@ interface BindingEngineContext extends SessionStartContext {
   /** The binding's inbox (`inbox.ts`): the context a prompt carries. Absent =
    * each prompt is its sender line alone. */
   inbox?: BindingInbox | undefined;
+  /** This agent takes a follow-up only while idle, never as a Steer: its
+   * provider cannot steer (`bindings/conversation-flow.ts`). Absent = never. */
+  deliversWhenIdle?: ((agentId: string) => boolean) | undefined;
 }
 
 /**
@@ -498,6 +505,7 @@ export class BindingEngine {
     agentId: string,
     delivery: Delivery,
     route: CompiledRoute,
+    whenIdle = false,
   ): Promise<void> {
     const prepared = await this.prepare(agentId, delivery, route);
     await prepared.markSent();
@@ -505,6 +513,7 @@ export class BindingEngine {
       steer: true,
       source: delivery.message,
       messageId: prepared.messageId,
+      ...(whenIdle ? { whenIdle } : {}),
     });
     await prepared.settle();
   }
@@ -605,11 +614,14 @@ export class BindingEngine {
     this.context.replyCapabilities?.noteTurn(agentId, leaseId, message.externalMessageId);
     await subscribe?.(agentId);
     try {
-      await this.deliverPrompt(agentId, delivery, route);
+      const whenIdle =
+        delivery.queued === true || this.context.deliversWhenIdle?.(agentId) === true;
+      await this.deliverPrompt(agentId, delivery, route, whenIdle);
     } catch (error) {
       this.context.processing?.close(leaseId);
-      // Refused before the agent saw it: the caller queues it behind the running turn.
-      if (isSteerRefusal(error)) throw new SteerRefusedError(agentId, error);
+      // Not delivered, the agent still busy: the caller queues it behind the running turn.
+      if (isSteerRefusal(error) || error instanceof TurnStillRunningError)
+        throw new SteerRefusedError(agentId, error);
       throw error;
     }
     this.markActive(agentId);
