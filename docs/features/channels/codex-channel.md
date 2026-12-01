@@ -85,7 +85,8 @@ The endpoint answers `tools/list` over plain HTTP, so you can check it without
 an agent:
 
 ```
-curl -s -X POST "$HUB_ORIGIN/mcp/channel/$TOKEN" \
+curl -s -X POST "$HUB_ORIGIN/mcp/channel" \
+  -H "Authorization: Bearer $TOKEN" \
   -H 'Content-Type: application/json' \
   -H 'Accept: application/json, text/event-stream' \
   -d '{"jsonrpc":"2.0","id":1,"method":"tools/list"}'
