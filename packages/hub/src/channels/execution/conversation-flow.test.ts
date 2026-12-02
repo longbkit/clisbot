@@ -22,7 +22,12 @@ import { createMemorySteerTargets, type SteerTargetStore } from "../daemon/steer
 import { AgentRequestRefusedError } from "../daemon/agent-request-refusal.js";
 import { configurationDaemonStub } from "../daemon/test-support.js";
 import { channelMessageId } from "../daemon/session-operation.js";
-import type { HeldFlushAdmission } from "../bindings/held-flush.js";
+import {
+  QUEUED_RETRY_BASE_MS,
+  QUEUED_RETRY_MAX_MS,
+  type HeldFlushAdmission,
+  type HeldFlushTimers,
+} from "../bindings/held-flush.js";
 import {
   CONTEXT_HEADER,
   MESSAGE_HEADER,
@@ -226,7 +231,7 @@ function conversation() {
 function makePlane(
   route: CompiledRoute | CompiledRoute[],
   daemon: ReturnType<typeof makeDaemon>,
-  options: { envFlag?: boolean; turnReconcileMs?: number } = {},
+  options: { envFlag?: boolean; turnReconcileMs?: number; heldFlushTimers?: HeldFlushTimers } = {},
 ) {
   const clock = new ManualClock(1_000);
   const flushes: { admission: HeldFlushAdmission; id: string }[] = [];
@@ -266,6 +271,7 @@ function makePlane(
     },
     clock,
     ...(options.turnReconcileMs === undefined ? {} : { turnReconcileMs: options.turnReconcileMs }),
+    ...(options.heldFlushTimers === undefined ? {} : { heldFlushTimers: options.heldFlushTimers }),
     logger: SILENT,
     post: async (post) => {
       posted.push(post.text);
@@ -1219,6 +1225,38 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null;
 }
 
+/** The held-flush scheduler's clock and timers, advanced by hand from the wall clock. */
+function manualTimers() {
+  let now = Date.now();
+  let timers: { at: number; fire: () => Promise<void> | void; cancelled: boolean }[] = [];
+  return {
+    now: () => now,
+    schedule: (fire: () => Promise<void> | void, delayMs: number) => {
+      const timer = { at: now + delayMs, fire, cancelled: false };
+      timers.push(timer);
+      return () => {
+        timer.cancelled = true;
+      };
+    },
+    /** Move the clock on and run, to the end, every wake that fell due. */
+    async advance(ms: number) {
+      now += ms;
+      const due = timers.filter((timer) => !timer.cancelled && timer.at <= now);
+      timers = timers.filter((timer) => !timer.cancelled && timer.at > now);
+      for (const timer of due) await timer.fire();
+    },
+  };
+}
+
+/** Backdate a held message's arrival, as if it had waited `ms`. */
+async function heldSince(message: InboundMessage, ms: number) {
+  await bundle.runtime.query(
+    `update channel_ingress_queue set created_at = created_at - ($1 || ' milliseconds')::interval
+       where organization_id = $2 and external_event_id = $3`,
+    [String(ms), ORGANIZATION_ID, message.externalMessageId],
+  );
+}
+
 /**
  * A Host with the input queue, as the daemon behaves: a strict Steer names the
  * running turn or none while idle, and each message id keeps one receipt whose
@@ -1236,6 +1274,8 @@ class StrictHost {
   holdNextAnswer = false;
   /** Every connection finds the Host away: calls fail before anything is written. */
   away = false;
+  /** The next send is written and lost before the Host reads it: its outcome is unknown. */
+  loseNextSend = false;
   /** The snapshot calls the agent idle while the Host still holds its run, as
    * the daemon does while a turn starts or closes (`hasInFlightRun`). */
   snapshotIdle = false;
@@ -1248,6 +1288,8 @@ class StrictHost {
   readonly delivered: { messageId: string; turn: string | null }[] = [];
   /** Every send that reached the Host, delivered or not. */
   readonly attempts: string[] = [];
+  /** Sends lost before the Host read them (`loseNextSend`). */
+  lostSends = 0;
   private readonly receipts = new Map<string, { fingerprint: string; completed: boolean }>();
   private readonly handlers = new Set<(message: Record<string, unknown>) => void>();
   private readonly disconnects = new Set<() => void>();
@@ -1323,6 +1365,11 @@ class StrictHost {
       return;
     }
     if (message["type"] !== "send_agent_message_request") return;
+    if (this.loseNextSend) {
+      this.loseNextSend = false;
+      this.lostSends += 1;
+      return;
+    }
     this.beforeSend?.();
     this.beforeSend = undefined;
     const reply = (error?: string) =>
@@ -1548,6 +1595,38 @@ describe("a follow-up Steer on a Host with the input queue", () => {
     }
   });
 
+  it("forgets the turn an unknown attempt named once the Host refuses it, and sends the message when idle", async () => {
+    // Production (2026-12-02): an attempt whose outcome was unknown kept its turn for good, so
+    // every later attempt named that dead turn and the Host refused it ("Active turn changed
+    // before steering could be delivered"), even once the agent was idle: never delivered.
+    const say = conversation();
+    const host = new StrictHost();
+    const flow = await hubProcess(host, durable());
+    try {
+      await flow.send(say("start the build"));
+      const followUp = say("also check the logs");
+      const id = messageIdOf(followUp);
+      // Attempt 1 names the running turn and is lost on its way: the outcome is unknown.
+      host.loseNextSend = true;
+      const lost = flow.send(followUp).catch((error: unknown) => error);
+      await waitFor(() => host.lostSends === 1);
+      host.dropConnections();
+      assert.ok((await lost) instanceof Error, "the outcome is unknown");
+      const record = await rowOfMessage(followUp);
+      // Attempt 2 names the same turn, which has ended: the Host refuses it and it is queued.
+      host.startTurn();
+      assert.equal((await flow.redeliver(followUp, record.id)).outcome?.kind, "held");
+      assert.deepEqual(host.deliveriesOf(id), []);
+
+      host.turn = null;
+      await turnEnds(flow);
+      await flow.flush();
+      assert.deepEqual(host.deliveriesOf(id), [{ messageId: id, turn: null }]);
+    } finally {
+      await flow.stop();
+    }
+  });
+
   it("recovers a Steer whose turn ended before it arrived, from Host 2.2.2", async () => {
     const say = conversation();
     const host = new StrictHost();
@@ -1595,12 +1674,16 @@ describe("a follow-up Steer on a Host with the input queue", () => {
 
 describe("a follow-up the Host refuses to steer", () => {
   /** One Hub process over a strict Host; the follow-up window stays open. */
-  async function hubOver(host: StrictHost) {
+  async function hubOver(host: StrictHost, heldFlushTimers?: HeldFlushTimers) {
     const daemon = makeDaemon();
     const connection = host.connect(createMemorySteerTargets());
     daemon.daemon.sendAgentMessage = (agentId, text, options) =>
       connection.sendAgentMessage(agentId, text, options);
-    const flow = makePlane(makeRoute({ followUp: { mode: "auto", ttlMinutes: 60 } }), daemon);
+    const flow = makePlane(
+      makeRoute({ followUp: { mode: "auto", ttlMinutes: 60 } }),
+      daemon,
+      heldFlushTimers === undefined ? {} : { heldFlushTimers },
+    );
     await flow.plane.start(daemon.daemon, store);
     const stop = async () => {
       await flow.plane.stop();
@@ -1716,7 +1799,8 @@ describe("a follow-up the Host refuses to steer", () => {
   it("queues it again, under a new flush row, when the Host still refuses after a turn end", async () => {
     const say = conversation();
     const host = new StrictHost();
-    const flow = await hubOver(host);
+    const timers = manualTimers();
+    const flow = await hubOver(host, timers);
     try {
       await flow.send(say("start the build"));
       host.snapshotIdle = true;
@@ -1730,6 +1814,8 @@ describe("a follow-up the Host refuses to steer", () => {
 
       host.turn = null;
       await turnEnds(flow);
+      assert.equal(flushesOf(flow, followUp).length, 1, "a second miss waits out the backoff");
+      await timers.advance(QUEUED_RETRY_BASE_MS);
       const [refused, retry] = flushesOf(flow, followUp);
       assert.ok(refused !== undefined && retry !== undefined, "a flush row of its own");
       assert.notEqual(refused.id, retry.id);
@@ -1767,6 +1853,68 @@ describe("a follow-up the Host refuses to steer", () => {
         [idOf(first), idOf(second)],
       );
       assert.deepEqual(host.deliveriesOf(idOf(second)), [{ messageId: idOf(second), turn: next }]);
+    } finally {
+      await flow.stop();
+    }
+  });
+
+  it("backs off a queued follow-up the Host keeps refusing instead of flushing it again at once", async () => {
+    // Production (2026-12-02): the Host's snapshot called the agent idle while it held a run, so
+    // every queued flush was refused ("Active turn identity is unavailable"). Once the oldest held
+    // message had waited past the 15-minute busy hold, each refusal admitted the next flush row at
+    // once: ~1.5 rows a second per lane, 146k rows in a chain, the Host at 160% CPU.
+    const say = conversation();
+    const host = new StrictHost();
+    const timers = manualTimers();
+    const flow = await hubOver(host, timers);
+    try {
+      await flow.send(say("start the build"));
+      host.snapshotIdle = true;
+      const followUp = say("also check the logs");
+      const id = idOf(followUp);
+      assert.equal((await flow.send(followUp)).result.outcome?.kind, "held");
+      await heldSince(followUp, 20 * 60_000);
+      // The drain hands each flush row to the plane as soon as it is admitted.
+      const taken = new Set<string>();
+      const drain = async () => {
+        for (let round = 0; round < 20; round += 1) {
+          const next = flushesOf(flow, followUp).find(({ id: rowId }) => !taken.has(rowId));
+          if (next === undefined) return;
+          taken.add(next.id);
+          await flow.plane.deliverHeld(next.admission.payload, next.id);
+        }
+      };
+
+      await turnEnds(flow); // The Host still holds the run.
+      await drain();
+      assert.equal(flushesOf(flow, followUp).length, 1, "one flush at the turn end, then a wait");
+      assert.equal(host.attemptsOf(id), 2);
+
+      // Thirty minutes of a Host that keeps refusing: attempts spread out, at most 5 min apart.
+      const attemptedAt = [timers.now()];
+      for (let elapsed = 0; elapsed < 30 * 60_000; elapsed += 10_000) {
+        const before = host.attemptsOf(id);
+        await timers.advance(10_000);
+        await drain();
+        if (host.attemptsOf(id) > before) attemptedAt.push(timers.now());
+      }
+      const gaps = attemptedAt.slice(1).map((at, index) => at - attemptedAt[index]!);
+      assert.ok(gaps.length >= 5 && gaps.length <= 10, `attempts in 30 min: ${gaps.length}`);
+      assert.ok(gaps[0]! >= QUEUED_RETRY_BASE_MS, `first retry after ${gaps[0]} ms`);
+      assert.ok(gaps.every((gap, index) => index === 0 || gap >= gaps[index - 1]!));
+      assert.ok(gaps.every((gap) => gap <= QUEUED_RETRY_MAX_MS));
+      assert.equal(gaps.at(-1), QUEUED_RETRY_MAX_MS);
+      assert.deepEqual(host.deliveriesOf(id), []);
+
+      // The run ends with no event the plane sees: the next retry delivers it, once.
+      host.turn = null;
+      host.snapshotIdle = false;
+      await timers.advance(QUEUED_RETRY_MAX_MS);
+      await drain();
+      assert.deepEqual(host.deliveriesOf(id), [{ messageId: id, turn: null }]);
+      await timers.advance(QUEUED_RETRY_MAX_MS);
+      await drain();
+      assert.equal(host.deliveriesOf(id).length, 1, "nothing is flushed after the delivery");
     } finally {
       await flow.stop();
     }

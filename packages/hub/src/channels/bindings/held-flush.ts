@@ -11,6 +11,7 @@
 // flush row is decided before it, and everything after it waits for it, so a
 // binding's messages still reach its session in arrival order. No drain worker
 // ever waits out a pause; this scheduler's timers only admit the flush row.
+import { randomUUID } from "node:crypto";
 import type { ChannelInboxScope } from "../../db/channel-inbox.js";
 import type { ChannelIngressQueueRecord } from "../../db/types.js";
 import type { ConversationSettings } from "../config/conversation.js";
@@ -55,6 +56,24 @@ export const BUSY_HOLD_MAX_MS = 15 * 60_000;
 /** A wake that could not read or admit tries again after this long. */
 const WAKE_RETRY_MS = 5_000;
 
+/** The first wait after a queued flush did not reach the agent, doubled on each
+ * further miss up to `QUEUED_RETRY_MAX_MS`. */
+export const QUEUED_RETRY_BASE_MS = 30_000;
+export const QUEUED_RETRY_MAX_MS = 5 * 60_000;
+
+/**
+ * How long after its last attempt a queued binding tries again, after
+ * `misses` attempts in a row did not reach the agent (`misses` >= 1): 30 s,
+ * 1 min, 2 min, 4 min, then every 5 min. Once the plane has seen the turn end,
+ * the wait is one step shorter, so the first attempt after a turn end is
+ * immediate and a Host that keeps refusing is still asked at most this often.
+ */
+export function queuedRetryDelayMs(misses: number, turnEnded: boolean): number {
+  const step = turnEnded ? misses - 1 : misses;
+  if (step <= 0) return 0;
+  return Math.min(QUEUED_RETRY_BASE_MS * 2 ** (step - 1), QUEUED_RETRY_MAX_MS);
+}
+
 /**
  * When a binding's held messages are due, from their arrival times (oldest
  * first): at the end of the running turn under `whenBusy: queue` (bounded), else
@@ -91,8 +110,27 @@ export interface HeldBinding {
   settings: ConversationSettings;
   /** The session the binding is bound to, when it is. */
   agentId?: string | undefined;
-  /** The flush row whose Steer the Host refused: the next flush is a row of its own. */
-  retryOf?: string | undefined;
+}
+
+/**
+ * A binding whose queued flush did not reach the agent (the Host refused the
+ * Steer, or the agent was still running): it is tried again on a capped
+ * backoff, never at once in a loop (`queuedRetryDelayMs`). In memory: after a
+ * restart `recover` flushes the binding once and a miss starts it again.
+ */
+interface QueuedRetry {
+  misses: number;
+  lastAttemptAt: number;
+  /** The last flush row that missed: the next flush is a row of its own, as
+   * the queue admits an event id once. */
+  retryOf: string | undefined;
+}
+
+/** The scheduler's clock and timer seam; `schedule` returns the cancel. The
+ * callback's promise settles once the wake is done (it never rejects). */
+export interface HeldFlushTimers {
+  now: () => number;
+  schedule: (callback: () => Promise<void>, delayMs: number) => () => void;
 }
 
 export interface HeldFlushSchedulerDeps {
@@ -103,11 +141,11 @@ export interface HeldFlushSchedulerDeps {
   admit: (flush: HeldFlushAdmission) => Promise<void>;
   logger: PlaneLogger;
   /** Timer seam; returns the cancel. */
-  schedule?: (callback: () => void, delayMs: number) => () => void;
+  schedule?: HeldFlushTimers["schedule"] | undefined;
 }
 
-function defaultSchedule(callback: () => void, delayMs: number): () => void {
-  const timer = setTimeout(callback, delayMs);
+function defaultSchedule(callback: () => Promise<void>, delayMs: number): () => void {
+  const timer = setTimeout(() => void callback(), delayMs);
   timer.unref?.();
   return () => clearTimeout(timer);
 }
@@ -149,6 +187,9 @@ export class HeldFlushScheduler {
     string,
     { binding: HeldBinding; cancel?: (() => void) | undefined }
   >();
+  /** Bindings whose queued flush missed, by binding key; kept across `watch`
+   * so a new message never resets the backoff. */
+  private readonly retries = new Map<string, QueuedRetry>();
   private stopped = false;
 
   constructor(private readonly deps: HeldFlushSchedulerDeps) {}
@@ -161,6 +202,22 @@ export class HeldFlushScheduler {
     await this.wakeSafely(binding.scope.bindingKey);
   }
 
+  /**
+   * The binding's queued flush `flushId` (none = its first send) did not reach
+   * the agent: try again after the backoff, or sooner once its turn ends.
+   */
+  async retryLater(binding: HeldBinding, flushId: string | undefined): Promise<void> {
+    const key = binding.scope.bindingKey;
+    const misses = (this.retries.get(key)?.misses ?? 0) + 1;
+    this.retries.set(key, { misses, lastAttemptAt: this.deps.now(), retryOf: flushId });
+    await this.watch(binding);
+  }
+
+  /** The binding's held messages reached a session, or left the inbox: no more backoff. */
+  settled(bindingKey: string): void {
+    this.retries.delete(bindingKey);
+  }
+
   /** A turn ended: the bindings waiting on it may be due now. */
   async turnEnded(agentId: string): Promise<void> {
     const due = [...this.watched.values()].filter(({ binding }) => binding.agentId === agentId);
@@ -170,8 +227,12 @@ export class HeldFlushScheduler {
   /** After a restart the timing is gone and the rows are not: flush every
    * binding still holding. Sending a batch early beats holding it forever. */
   async recover(account: { organizationId: string; channel: string; accountId: string }) {
+    // A row of its own: the binding's earlier flush rows (one per newest message, or
+    // per missed retry) are taken, and the queue admits an event id once.
+    const recovery = `recover-${randomUUID()}`;
     for (const bindingKey of await this.deps.inbox.heldBindings(account)) {
-      await this.flushNow({ ...account, bindingKey });
+      const scope = { ...account, bindingKey };
+      await this.admitFlush(scope, await this.deps.inbox.heldRows(scope), recovery);
     }
   }
 
@@ -185,6 +246,7 @@ export class HeldFlushScheduler {
     this.stopped = true;
     for (const { cancel } of this.watched.values()) cancel?.();
     this.watched.clear();
+    this.retries.clear();
   }
 
   private async wake(bindingKey: string): Promise<void> {
@@ -195,13 +257,18 @@ export class HeldFlushScheduler {
     const { binding } = watched;
     const held = await this.deps.inbox.heldRows(binding.scope);
     const running = binding.agentId !== undefined && this.deps.isTurnRunning(binding.agentId);
-    const dueAt = heldDueAt(
-      held.map((row) => row.createdAt.getTime()),
-      binding.settings,
-      running,
-    );
+    const retry = this.retries.get(bindingKey);
+    const dueAt =
+      held.length > 0 && retry !== undefined
+        ? retry.lastAttemptAt + queuedRetryDelayMs(retry.misses, !running)
+        : heldDueAt(
+            held.map((row) => row.createdAt.getTime()),
+            binding.settings,
+            running,
+          );
     if (dueAt === undefined) {
       this.watched.delete(bindingKey);
+      this.retries.delete(bindingKey);
       return;
     }
     const wait = dueAt - this.deps.now();
@@ -209,7 +276,7 @@ export class HeldFlushScheduler {
       this.rearm(bindingKey, wait);
       return;
     }
-    await this.admitFlush(binding.scope, held, binding.retryOf);
+    await this.admitFlush(binding.scope, held, retry?.retryOf);
     this.watched.delete(bindingKey);
   }
 
@@ -231,7 +298,7 @@ export class HeldFlushScheduler {
     if (watched === undefined || this.stopped) return;
     watched.cancel?.();
     watched.cancel = (this.deps.schedule ?? defaultSchedule)(
-      () => void this.wakeSafely(bindingKey),
+      () => this.wakeSafely(bindingKey),
       delayMs,
     );
   }

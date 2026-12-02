@@ -28,6 +28,7 @@ import {
   isHeldFlushPayload,
   type HeldFlushAdmission,
   type HeldFlushPayload,
+  type HeldFlushTimers,
 } from "./held-flush.js";
 import { BindingInbox, type Delivery } from "./inbox.js";
 import type { BindingEngine } from "./index.js";
@@ -86,6 +87,8 @@ export interface ConversationFlowDeps {
    */
   readRunningAgentIds?: (() => Promise<ReadonlySet<string>>) | undefined;
   reconcileEveryMs?: number | undefined;
+  /** The held-flush scheduler's clock and timers (tests); absent = the wall clock. */
+  heldFlushTimers?: HeldFlushTimers | undefined;
 }
 
 /** A flush row's held messages, as the one delivery that sends them. */
@@ -165,7 +168,8 @@ export class ConversationFlow {
     this.scheduler = new HeldFlushScheduler({
       inbox: this.inbox,
       // Held rows are timed by their database arrival, so the wall clock.
-      now: () => Date.now(),
+      now: deps.heldFlushTimers?.now ?? (() => Date.now()),
+      ...(deps.heldFlushTimers === undefined ? {} : { schedule: deps.heldFlushTimers.schedule }),
       isTurnRunning: (agentId) => this.turnRunning(agentId),
       admit: (flush) => deps.admitHeldFlush?.(flush) ?? Promise.resolve(),
       logger: deps.logger,
@@ -465,8 +469,10 @@ export class ConversationFlow {
     const sent = route && (await this.deps.plane.dispatch(batch.delivery, account, route, flushId));
     if (sent?.deferred !== undefined) return sent.deferred;
     const kind = sent?.outcome?.kind;
-    if (kind === "held") return undefined; // Still behind a running turn: the rows stay held.
+    // Still behind a running turn: the rows stay held, and `queueRefusedSteer` set the retry.
+    if (kind === "held") return undefined;
     this.queuedBindings.delete(batch.scope.bindingKey);
+    this.scheduler.settled(batch.scope.bindingKey);
     if (kind === "bound" || kind === "steered") {
       await this.scheduler.flushNow(batch.scope);
     } else {
@@ -525,6 +531,12 @@ export class ConversationFlow {
    * `flushId` = the delivery is that flush's held batch, already held; else it
    * is one admitted message. Returns why it waits; undefined = it cannot be
    * held (no flush queue, or not a stored message), and the caller retries.
+   *
+   * The next flush waits out a capped backoff (`queuedRetryDelayMs`), one step
+   * shorter once the turn is seen to end. It was admitted at once whenever the
+   * plane counted no running turn, or the oldest held message had waited past
+   * `BUSY_HOLD_MAX_MS`: a Host that kept refusing got a new flush row about
+   * every second, for a day (2026-12-02).
    */
   async queueRefusedSteer(
     delivery: Delivery,
@@ -543,7 +555,7 @@ export class ConversationFlow {
         : this.inbox.scopeOf(message, route);
     // From here the binding's messages go only while the agent is idle, never as a Steer.
     this.queuedBindings.add(scope.bindingKey);
-    await this.scheduler.watch({ scope, settings, agentId, retryOf: flushId });
+    await this.scheduler.retryLater({ scope, settings, agentId }, flushId);
     // Once per message: a flush that finds the agent still running waits again silently.
     if (flushId === undefined)
       this.deps.logger.info?.("channel steer refused; queued behind the running turn", { agentId });
