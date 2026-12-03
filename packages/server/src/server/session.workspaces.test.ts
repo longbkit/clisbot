@@ -22,12 +22,12 @@ import {
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { setImmediate as waitForImmediate } from "node:timers/promises";
-import { afterEach, expect, test, vi } from "vitest";
+import { afterEach, describe, expect, test, vi } from "vitest";
 import { z } from "zod";
 
 import { CLIENT_CAPS } from "@clisbot/protocol/client-capabilities";
 import { createTestLogger } from "../test-utils/test-logger.js";
-import { Session } from "./session.js";
+import { OBSERVED_WORKSPACE_UPDATE_COALESCE_MS, Session } from "./session.js";
 import type { SessionOptions } from "./session.js";
 import { OWNER_PERMISSIONS } from "./authorization/index.js";
 import type { AgentUpdatesService } from "./session/agent-updates/agent-updates-service.js";
@@ -185,6 +185,7 @@ interface SessionTestAccess {
   markWorkspaceArchiving(workspaceIds: Iterable<string>, archivingAt: string): void;
   clearWorkspaceArchiving(workspaceIds: Iterable<string>): void;
   emitWorkspaceUpdateForCwd(...args: unknown[]): Promise<unknown>;
+  emitObservedWorkspaceUpdateForCwd(cwd: string): Promise<void>;
   emitWorkspaceUpdatesForWorkspaceIds(...args: unknown[]): Promise<unknown>;
   emitWorkspaceUpdatesForExternalWorkspaceIds(workspaceIds: Iterable<string>): Promise<void>;
   updateClientCapabilities(capabilities: Record<string, unknown> | null, source?: object): void;
@@ -4797,19 +4798,22 @@ test("open_project_request emits a workspace_update with githubRuntime once the 
     requestId: "req-runtime-update",
   });
 
-  await new Promise<void>((resolve) => setImmediate(resolve));
-  await new Promise<void>((resolve) => setImmediate(resolve));
-
-  const updates = filterByType(emitted, "workspace_update");
-  const upsertedWithGitHub = updates
-    .map((update) => update.payload)
-    .filter(
-      (payload): payload is WorkspaceUpsertPayload =>
-        payload.kind === "upsert" && payload.workspace.workspaceDirectory === cwd,
-    )
-    .find((payload) => payload.workspace.githubRuntime?.pullRequest);
-  expect(upsertedWithGitHub?.workspace.githubRuntime?.pullRequest).toEqual(
-    expect.objectContaining({ url: "https://github.com/acme/repo/pull/123" }),
+  // The snapshot arrives as a git observation report, which shares one rebuild per window.
+  await vi.waitFor(
+    () => {
+      const updates = filterByType(emitted, "workspace_update");
+      const upsertedWithGitHub = updates
+        .map((update) => update.payload)
+        .filter(
+          (payload): payload is WorkspaceUpsertPayload =>
+            payload.kind === "upsert" && payload.workspace.workspaceDirectory === cwd,
+        )
+        .find((payload) => payload.workspace.githubRuntime?.pullRequest);
+      expect(upsertedWithGitHub?.workspace.githubRuntime?.pullRequest).toEqual(
+        expect.objectContaining({ url: "https://github.com/acme/repo/pull/123" }),
+      );
+    },
+    { timeout: OBSERVED_WORKSPACE_UPDATE_COALESCE_MS + 2_000 },
   );
 });
 
@@ -10259,4 +10263,100 @@ test("path archive of an archived exact child leaves its active parent untouched
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
+});
+
+describe("git observation reports", () => {
+  const FEATURE_CWD = `${REPO_CWD}-feature`;
+  const records = [
+    ["ws-coalesce-repo", REPO_CWD],
+    ["ws-coalesce-feature", FEATURE_CWD],
+  ].map(([workspaceId, cwd]) =>
+    createPersistedWorkspaceRecord({
+      workspaceId: workspaceId!,
+      projectId: "proj-coalesce",
+      cwd: cwd!,
+      kind: "directory",
+      displayName: workspaceId!,
+      createdAt: "2026-03-01T12:00:00.000Z",
+      updatedAt: "2026-03-01T12:00:00.000Z",
+    }),
+  );
+
+  async function subscribedSession() {
+    const emitted: SessionOutboundMessage[] = [];
+    const session = asTestSession(
+      createSessionForWorkspaceTests({ onMessage: (message) => emitted.push(message) }),
+    );
+    session.workspaceRegistry.listAll = session.workspaceRegistry.listActive = async () => records;
+    await session.handleMessage({
+      type: "fetch_workspaces_request",
+      requestId: "sub-coalesce",
+      filter: undefined,
+      subscribe: { subscriptionId: "sub-coalesce" },
+    });
+    const builds: string[][] = [];
+    session.buildWorkspaceDescriptorMap = async (...args: unknown[]) => {
+      const { workspaceIds } = args[0] as { workspaceIds: Iterable<string> };
+      builds.push([...workspaceIds].sort());
+      return new Map(
+        records.map((record) => [
+          record.workspaceId,
+          {
+            id: record.workspaceId,
+            projectId: "proj-coalesce",
+            projectDisplayName: "repo",
+            projectRootPath: REPO_CWD,
+            projectKind: "non_git",
+            workspaceKind: "directory",
+            name: record.workspaceId,
+            status: "done",
+            activityAt: null,
+          },
+        ]),
+      );
+    };
+    return { session, emitted, builds };
+  }
+
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  test("share one workspace rebuild per window instead of one per changed checkout", async () => {
+    // Production (2026-12-03): 31 workspaces x 13 clients, and every report rebuilt the whole
+    // workspace directory for every client, saturating the daemon's event loop.
+    const { session, emitted, builds } = await subscribedSession();
+    vi.useFakeTimers();
+    const reports = [REPO_CWD, FEATURE_CWD, REPO_CWD].map((cwd) =>
+      session.emitObservedWorkspaceUpdateForCwd(cwd),
+    );
+    await vi.advanceTimersByTimeAsync(OBSERVED_WORKSPACE_UPDATE_COALESCE_MS - 1);
+    expect(builds).toEqual([]);
+    await vi.advanceTimersByTimeAsync(1);
+    await Promise.all(reports);
+    expect(builds).toEqual([["ws-coalesce-feature", "ws-coalesce-repo"]]);
+    expect(filterByType(emitted, "workspace_update")).toHaveLength(2);
+
+    // A later report opens a window of its own.
+    const later = session.emitObservedWorkspaceUpdateForCwd(FEATURE_CWD);
+    await vi.advanceTimersByTimeAsync(OBSERVED_WORKSPACE_UPDATE_COALESCE_MS);
+    await later;
+    expect(builds).toEqual([["ws-coalesce-feature", "ws-coalesce-repo"], ["ws-coalesce-feature"]]);
+  });
+
+  test("pending at cleanup rebuild nothing and still settle", async () => {
+    const { session, builds } = await subscribedSession();
+    vi.useFakeTimers();
+    const report = session.emitObservedWorkspaceUpdateForCwd(REPO_CWD);
+    await session.cleanup();
+    await report;
+    await vi.advanceTimersByTimeAsync(OBSERVED_WORKSPACE_UPDATE_COALESCE_MS);
+    expect(builds).toEqual([]);
+  });
+
+  test("do not delay a direct workspace update for a checkout", async () => {
+    const { session, builds } = await subscribedSession();
+    await session.emitWorkspaceUpdateForCwd(REPO_CWD);
+    expect(builds).toEqual([["ws-coalesce-repo"]]);
+  });
 });
