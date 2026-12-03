@@ -83,6 +83,13 @@ test("a runtime without a provider check is collected at exactly one hour", asyn
   ]);
 });
 
+test("the idle period follows agents.residency.idleRuntimeCleanupMinutes live", async () => {
+  const s = scenario();
+  s.cleanup.setIdlePeriodMs(20 * 60_000);
+  expect((await s.sweep(19)).collected).toEqual([]);
+  expect((await s.sweep(20)).collected).toHaveLength(1);
+});
+
 test("activity restarts the single one-hour idle period", async () => {
   const s = scenario();
   await s.sweep(59);

@@ -3,6 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, expect, test, vi } from "vitest";
 
+import pino from "pino";
 import { createTestLogger } from "../../test-utils/test-logger.js";
 import { AgentManager, type AgentManagerEvent } from "./agent-manager.js";
 import { AgentStorage } from "./agent-storage.js";
@@ -157,10 +158,9 @@ function controlLogSyncs(): SyncControl {
   return control;
 }
 
-async function createHarness() {
+async function createHarness(logger = createTestLogger()) {
   const workdir = await fs.mkdtemp(join(tmpdir(), "agent-manager-committed-delivery-"));
   const client = new ScriptedClient();
-  const logger = createTestLogger();
   const manager = new AgentManager({
     clients: { codex: client },
     registry: new AgentStorage(join(workdir, "records"), logger),
@@ -342,3 +342,40 @@ test.skipIf(!benchmarkReport)(
   },
   120_000,
 );
+
+test("a stalled history write warns once a minute per agent, not once per write, and says when it caught up", async () => {
+  // Production: under CPU and IO contention every write of every agent stalled, and one warning
+  // per write ended daemon.log in a long run of "Session history write is stalled".
+  const lines: { msg: string; [key: string]: unknown }[] = [];
+  const logger = pino({ level: "info" }, { write: (line: string) => lines.push(JSON.parse(line)) });
+  const log = controlLogSyncs();
+  const { manager, session } = await createHarness(logger);
+  const stalls = () => lines.filter((line) => line.msg === "Session history write is stalled");
+  log.holdNext();
+  session.push(toolRow("tool-0"));
+  await vi.waitFor(() => expect(log.held()).toBe(true));
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+  try {
+    for (let index = 1; index < 20; index += 1) session.push(toolRow(`tool-${index}`));
+    await vi.advanceTimersByTimeAsync(10_001);
+    expect(stalls()).toHaveLength(1);
+
+    await vi.advanceTimersByTimeAsync(30_000);
+    session.push(toolRow("tool-late"));
+    await vi.advanceTimersByTimeAsync(10_001);
+    expect(stalls()).toHaveLength(1);
+
+    await vi.advanceTimersByTimeAsync(30_000);
+    session.push(toolRow("tool-later"));
+    await vi.advanceTimersByTimeAsync(10_001);
+    expect(stalls()).toHaveLength(2);
+    expect(stalls()[1]!["stalledWritesSinceLastWarning"]).toBeGreaterThan(0);
+  } finally {
+    vi.useRealTimers();
+  }
+  log.release();
+  await manager.flush();
+  await vi.waitFor(() =>
+    expect(lines.some((line) => line.msg === "Session history writes caught up")).toBe(true),
+  );
+});
