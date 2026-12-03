@@ -9,7 +9,7 @@ import path from "node:path";
 import type pino from "pino";
 import { createBranchChangeRouteHandler } from "./script-route-branch-handler.js";
 import { createServiceProxySubsystem, type ServiceProxySubsystem } from "./service-proxy.js";
-import { Session, type SessionOptions } from "./session.js";
+import { OBSERVED_WORKSPACE_UPDATE_COALESCE_MS, Session, type SessionOptions } from "./session.js";
 import { OWNER_PERMISSIONS } from "./authorization/index.js";
 import { asInternals, createStub } from "./test-utils/class-mocks.js";
 import { createProviderSnapshotManagerStub } from "./test-utils/session-stubs.js";
@@ -380,7 +380,10 @@ describe("workspace git watch targets", () => {
       }),
     );
 
-    await vi.waitFor(() => expect(getWorkspaceUpdates(emitted)).toHaveLength(1));
+    // Git observation reports share one rebuild per coalescing window.
+    await vi.waitFor(() => expect(getWorkspaceUpdates(emitted)).toHaveLength(1), {
+      timeout: OBSERVED_WORKSPACE_UPDATE_COALESCE_MS + 2_000,
+    });
 
     const workspaceUpdates = getWorkspaceUpdates(emitted);
     expect(workspaceUpdates).toHaveLength(1);
