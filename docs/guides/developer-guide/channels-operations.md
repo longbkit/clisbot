@@ -120,6 +120,10 @@ Off means the plane never exists, not that it is idle: no supervisor is composed
 
 Two resources are not gated yet and still answer with the plane off: `channel-configuration` (read, validate, deploy, revision list) and the per-account `conversations`, `test-preview`, `retry` and `test` operations. Deploying a revision on a flag-off Hub therefore succeeds and reconciles nothing; the accounts start when the flag comes back on. Tracked as open on slice 26 of the goal ledger.
 
+## Turning inbound file writes off
+
+`CLISBOT_HUB_CHANNEL_INBOUND_FILES_ENABLED=0` on the Hub stops it writing a message's downloaded files to the Agent's Host ([Inbound files](../../features/channels/README.md#inbound-files)); the same `0`/`false`/`no`/`off` values disable it. Use it when Host writes misbehave: the Hub path goes back into the prompt unchanged, as before the Host write existed, which an Agent can read only when the Hub and its Host share a filesystem. It is read when an account connects to its Host, so restart the Hub pod after changing it; no new image is needed.
+
 Nothing is destroyed. Connections, thread bindings, delivery-ledger rows, queue rows and the active configuration revision all sit untouched, and turning the flag back on resumes from them. The switch is a boot-time decision — restart the Hub after changing it.
 
 ## Queue operations
