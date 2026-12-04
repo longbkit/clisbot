@@ -5,6 +5,9 @@ import { DatabaseSync } from "node:sqlite";
 import { afterEach, beforeEach, expect, test } from "vitest";
 import { inputSchema } from "../shared/input.js";
 import { discover, fetchUsage } from "./usage.js";
+import { isolateUsageCache } from "./test-cache.js";
+
+isolateUsageCache();
 
 let home: string;
 beforeEach(async () => {
