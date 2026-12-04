@@ -91,6 +91,9 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { discover, fetchUsage } from "./usage.js";
 import { inputSchema } from "../shared/input.js";
+import { isolateUsageCache } from "./test-cache.js";
+
+isolateUsageCache();
 
 function fixtureFetch(expectedToken: string): typeof fetch {
   return vi.fn(async (_url: RequestInfo | URL, init?: RequestInit) => {

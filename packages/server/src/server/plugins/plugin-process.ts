@@ -46,9 +46,7 @@ import { createPluginClientId } from "./plugin-session-identity.js";
 import { PluginSettingsStore } from "./settings/index.js";
 import { readPluginProviderIcon } from "./provider-icon.js";
 import { initializeEnvironmentProxy } from "../network/index.js";
-function describeError(error: unknown): string {
-  return error instanceof Error ? error.message : String(error);
-}
+import { describePluginError as describeError } from "./describe-error.js";
 
 function isHttpUrl(value: string): boolean {
   try {

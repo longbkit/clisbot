@@ -1,11 +1,14 @@
 import { isDeepStrictEqual } from "node:util";
-import { readFileSync, writeFileSync, mkdtempSync, rmSync } from "node:fs";
+import { readFileSync, readdirSync, writeFileSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { fetchUsage, discover } from "./usage.js";
 import { inputSchema, type UsageInput } from "../shared/input.js";
 import { hashAccountKey, type UsageReport } from "@clisbot/plugin/server/usage";
+import { isolateUsageCache } from "./test-cache.js";
+
+const usageCacheDirectory = isolateUsageCache().directory;
 
 function credentialInput(directory: string): UsageInput {
   return { route: { store: "claude", path: join(directory, ".credentials.json") } };
@@ -48,6 +51,13 @@ function mockFetch(handlers: Map<string, () => Response>): typeof fetch {
     if (!handler) throw new Error(`Unmocked fetch: ${key}`);
     return handler();
   }) as unknown as typeof fetch;
+}
+
+function profileBody(name: string) {
+  return {
+    account: { uuid: `${name}-account`, email: `${name}@example.test` },
+    organization: { uuid: `${name}-org` },
+  };
 }
 
 function jsonResponse(body: unknown, status = 200, headers: Record<string, string> = {}): Response {
@@ -472,8 +482,10 @@ describe("Claude usage source scoped limit reconciliation", () => {
     surface: { id, display_name: name },
   });
 
+  let tokenSequence = 0;
   async function windowsFor(body: Record<string, unknown>) {
-    writeClaudeCredentials(claudeHome, "at_valid");
+    // A fresh token per call: the shared cache would otherwise answer from the first reading.
+    writeClaudeCredentials(claudeHome, `at_valid_${tokenSequence++}`);
     process.env["CLAUDE_CONFIG_DIR"] = claudeHome;
     const usage = await fetchUsage(
       credentialInput(claudeHome),
@@ -738,7 +750,7 @@ it("identifies the same credential route that fetch uses when oauthAccount is ab
   }
 });
 
-it("expires cached token profiles after five minutes", async () => {
+it("keeps a token's identity for the token's lifetime, shared through the disk cache", async () => {
   let now = 0;
   let calls = 0;
   const fetchProfile: typeof fetch = async () => {
@@ -748,11 +760,15 @@ it("expires cached token profiles after five minutes", async () => {
   const lookup = tokenLookup("ttl-fixture-token");
   const input = credentialInput(lookup.claudeHome);
   await accountFor(input, fetchProfile, () => now, lookup);
-  await accountFor(input, fetchProfile, () => now, lookup);
+  now = 7 * 86_400_000;
+  expect(await accountFor(input, fetchProfile, () => now, lookup)).toEqual({
+    key: "account-uuid.org-uuid",
+  });
   expect(calls).toBe(1);
-  now = 300_001;
-  await accountFor(input, fetchProfile, () => now, lookup);
-  expect(calls).toBe(2);
+  // Another daemon or plugin process reads the same cache directory.
+  expect(
+    readdirSync(usageCacheDirectory()).filter((name) => name.startsWith("token-")),
+  ).toHaveLength(1);
 });
 
 it("discovery and fetch share the explicit macOS keychain route", async () => {
@@ -834,21 +850,6 @@ it("discovery and fetch share the explicit Claude credential route", async () =>
   } finally {
     rmSync(directory, { recursive: true, force: true });
   }
-});
-
-it("bounds cached profiles across many token rotations", async () => {
-  let calls = 0;
-  const fetchProfile: typeof fetch = async () => {
-    calls++;
-    return jsonResponse({ account: { uuid: "account" }, organization: { uuid: "org" } });
-  };
-  for (let index = 0; index < 129; index++) {
-    const lookup = tokenLookup(`rotation-fixture-${index}`);
-    await accountFor(credentialInput(lookup.claudeHome), fetchProfile, Date.now, lookup);
-  }
-  const lookup = tokenLookup("rotation-fixture-0");
-  await accountFor(credentialInput(lookup.claudeHome), fetchProfile, Date.now, lookup);
-  expect(calls).toBe(130);
 });
 
 it("discovery input requires a route and rejects raw credentials", () => {
@@ -991,37 +992,70 @@ it.each([401, 403])("a rejected profile HTTP %i keeps a locator-keyed account", 
 });
 
 it.each([
-  { failure: "HTTP 500", networkError: false, error: "Claude usage API returned 500" },
+  { failure: "HTTP 500", networkError: false, error: "Claude profile API returned 500" },
   { failure: "a network error", networkError: true, error: "Network unavailable" },
 ])(
-  "keeps a locator-keyed login when the profile fails with $failure",
+  "lists no second, route-keyed card when the profile fails with $failure",
   async ({ networkError, error }) => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
     const lookup = tokenLookup(`profile-failure-${networkError}`);
-    const input = credentialInput(lookup.claudeHome);
     const api: typeof fetch = async () => {
       if (networkError) throw new Error(error);
       return new Response(null, { status: 500 });
     };
-    const accounts = await discover({ kind: "global" }, lookup, api);
-    expect(accounts).toEqual([
-      {
-        key: hashAccountKey(JSON.stringify(input.route)),
-        harness: "Claude",
-        providerId: "claude",
-        provider: "claude",
-        input,
-      },
-    ]);
-    await expect(fetchUsage(accounts[0]!.input as UsageInput, api, lookup)).rejects.toThrow(error);
+    try {
+      expect(await discover({ kind: "global" }, lookup, api)).toEqual([]);
+      expect(warn).toHaveBeenCalledWith(
+        expect.objectContaining({ err: expect.objectContaining({ message: error }) }),
+        "Claude login not identified yet",
+      );
+    } finally {
+      warn.mockRestore();
+    }
   },
 );
+
+it("names a login from .claude.json when the profile fails, without measuring an unproven token", async () => {
+  const lookup = tokenLookup("config-fallback-token");
+  writeFileSync(
+    join(lookup.claudeHome, ".claude.json"),
+    JSON.stringify({
+      oauthAccount: {
+        accountUuid: "config-account",
+        organizationUuid: "config-org",
+        emailAddress: "config@example.test",
+      },
+    }),
+  );
+  let usageCalls = 0;
+  const api: typeof fetch = async (url) => {
+    if (url.toString().endsWith("/usage")) usageCalls++;
+    return new Response(null, { status: 429 });
+  };
+  const accounts = await discover({ kind: "global" }, lookup, api);
+  expect(accounts).toEqual([
+    {
+      key: "config-account.config-org",
+      label: "config@example.test",
+      harness: "Claude",
+      providerId: "claude",
+      provider: "claude",
+      input: { ...credentialInput(lookup.claudeHome), accountKey: "config-account.config-org" },
+    },
+  ]);
+  await expect(fetchUsage(accounts[0]!.input as UsageInput, api, lookup)).rejects.toThrow(
+    "Rate limited by Claude",
+  );
+  expect(usageCalls).toBe(0);
+});
 
 it("says when a rate-limited login can retry and does not call the API before then", async () => {
   let now = Date.parse("2026-10-04T21:00:00Z");
   const lookup = { ...tokenLookup("rate-limited-token"), now: () => now };
   const input = credentialInput(lookup.claudeHome);
   let usageCalls = 0;
-  const api: typeof fetch = async () => {
+  const api: typeof fetch = async (url) => {
+    if (url.toString().endsWith("/profile")) return jsonResponse(profileBody("limited"));
     usageCalls += 1;
     if (usageCalls > 1) return jsonResponse(makeClaudeResponse());
     return jsonResponse(
