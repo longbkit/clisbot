@@ -1,7 +1,12 @@
 import type { AutomaticPermissionResponder } from "../agent-sdk-types.js";
 import type { ProviderOptions } from "@clisbot/protocol/agent-types";
 import { applyProviderOptionsPatch } from "../option-controls.js";
-import { assertChangesAreLive, validateProviderOptions } from "../provider-options.js";
+import {
+  assertChangesAreLive,
+  stripUnknownProviderOptions,
+  validateProviderOptions,
+  warnUnknownOptions,
+} from "../provider-options.js";
 import { CodexBackgroundInventory } from "./codex/background-inventory.js";
 import {
   AgentTurnStartCanceledError,
@@ -4084,7 +4089,12 @@ export class CodexAppServerAgentSession implements AgentSession {
     this.currentMode = restoredModes.permissionModeId ?? DEFAULT_CODEX_MODE_ID;
     this.planModeEnabled = restoredModes.planModeEnabled;
     this.providerOptions =
-      validateProviderOptions("codex", CodexProviderOptionsSchema, config.providerOptions) ?? {};
+      validateProviderOptions(
+        "codex",
+        CodexProviderOptionsSchema,
+        config.providerOptions,
+        warnUnknownOptions(this.logger),
+      ) ?? {};
     this.config = config;
     this.instructionSnapshot = new CodexInstructionSnapshot(
       composeAgentSystemPrompt(config),
@@ -5353,7 +5363,14 @@ export class CodexAppServerAgentSession implements AgentSession {
   }
 
   /** Applies only the options the patch sets; the rest of the running options stay as they are. */
-  async applyOptions(options: ProviderOptions): Promise<Record<string, unknown>> {
+  async applyOptions(patch: ProviderOptions): Promise<Record<string, unknown>> {
+    // An older Hub's legacy key is dropped before it can read as a change the session cannot apply.
+    const options = stripUnknownProviderOptions(
+      "codex",
+      CodexProviderOptionsSchema,
+      patch,
+      warnUnknownOptions(this.logger),
+    );
     // The approval policy and sandbox are sent when the thread starts, not with each turn.
     assertChangesAreLive({
       provider: "codex",
