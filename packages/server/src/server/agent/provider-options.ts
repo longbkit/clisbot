@@ -37,15 +37,84 @@ export class ToolPolicyUnsupportedError extends Error {
   }
 }
 
+/** Told which option keys a provider did not recognize and dropped, as `a.b` paths. */
+export type UnknownProviderOptionsWarning = (provider: string, keys: string[]) => void;
+
+function emitUnknownProviderOptionsWarning(provider: string, keys: string[]): void {
+  process.emitWarning(
+    `Ignoring providerOptions '${provider}' does not recognize: ${keys.join(", ")}`,
+    { code: "PROVIDER_OPTIONS_UNRECOGNIZED" },
+  );
+}
+
+/**
+ * Validates options against a provider's strict schema. A key the schema does not know is
+ * dropped with a warning instead of failing: an older Hub or client sends composer values as
+ * legacy `featureValues` (folded into these options), including ones this provider never had,
+ * such as `auto_accept` for Claude or Codex. A 2.2.5 Host ignored them; refusing them made every
+ * Agent create from such a Hub fail. An invalid value for a known key still fails.
+ */
 export function validateProviderOptions<T extends ProviderOptions>(
   provider: string,
   schema: z.ZodType<T>,
   options: ProviderOptions | undefined,
+  warn: UnknownProviderOptionsWarning = emitUnknownProviderOptionsWarning,
 ): T | undefined {
   if (options === undefined) return undefined;
-  const parsed = schema.safeParse(options);
+  const known = stripUnknownProviderOptions(provider, schema, options, warn);
+  const parsed = schema.safeParse(known);
   if (parsed.success) return parsed.data;
   throw new ProviderOptionsValidationError(provider, flattenZodIssues(parsed.error.issues));
+}
+
+/**
+ * `options` without the keys `schema` reports as unrecognized, at any depth; other problems are
+ * left for validation. Warns once with every dropped key. Safe on a patch, whose `null` values
+ * fail validation but never hide an unrecognized key.
+ */
+export function stripUnknownProviderOptions(
+  provider: string,
+  schema: z.ZodType,
+  options: ProviderOptions,
+  warn: UnknownProviderOptionsWarning = emitUnknownProviderOptionsWarning,
+): ProviderOptions {
+  const dropped: string[] = [];
+  let candidate = options;
+  // Each pass removes what one parse reports; a nested object can surface only once its parent is valid.
+  for (let pass = 0; pass < 8; pass += 1) {
+    const parsed = schema.safeParse(candidate);
+    if (parsed.success) break;
+    const unknown = parsed.error.issues.filter((issue) => issue.code === "unrecognized_keys");
+    if (unknown.length === 0) break;
+    candidate = structuredClone(candidate);
+    for (const issue of unknown) {
+      const owner = valueAt(candidate, issue.path);
+      if (!isPlainObject(owner)) continue;
+      for (const key of issue.keys) {
+        delete owner[key];
+        dropped.push([...issue.path, key].map(String).join("."));
+      }
+    }
+  }
+  if (dropped.length > 0) warn(provider, dropped);
+  return candidate;
+}
+
+/** The warning as a log line on the provider's logger. */
+export function warnUnknownOptions(logger: {
+  warn: (details: Record<string, unknown>, message: string) => void;
+}): UnknownProviderOptionsWarning {
+  return (provider, keys) =>
+    logger.warn({ provider, keys }, "Ignoring provider options this provider does not recognize");
+}
+
+function valueAt(root: unknown, path: readonly PropertyKey[]): unknown {
+  let value = root;
+  for (const segment of path) {
+    if (value === null || typeof value !== "object") return undefined;
+    value = (value as Record<PropertyKey, unknown>)[segment];
+  }
+  return value;
 }
 
 function flattenZodIssues(

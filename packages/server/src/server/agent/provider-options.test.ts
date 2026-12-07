@@ -6,7 +6,8 @@ import { z } from "zod";
 import { createTestLogger } from "../../test-utils/test-logger.js";
 
 import { AgentManager } from "./agent-manager.js";
-import { validateProviderOptions } from "./provider-options.js";
+import { foldFeatureValues } from "./option-controls.js";
+import { stripUnknownProviderOptions, validateProviderOptions } from "./provider-options.js";
 import { applyClaudeToolPolicy, ClaudeProviderOptionsSchema } from "./providers/claude/options.js";
 import { applyCodexToolPolicy, CodexProviderOptionsSchema } from "./providers/codex/options.js";
 import {
@@ -118,19 +119,126 @@ describe("provider-owned option schemas", () => {
   });
 
   test.each([
-    ["codex", CodexProviderOptionsSchema, { cwd: "/tmp" }],
-    ["claude", ClaudeProviderOptionsSchema, { hooks: {} }],
-    ["opencode", OpenCodeProviderOptionsSchema, { mcp: {} }],
-  ])("rejects Clisbot-owned or executable %s keys", (provider, schema, options) => {
-    expect(() => validateProviderOptions(provider, schema, options)).toThrow(
-      `Invalid providerOptions for '${provider}'`,
+    ["codex", CodexProviderOptionsSchema, { cwd: "/tmp" }, "cwd"],
+    ["claude", ClaudeProviderOptionsSchema, { hooks: {} }, "hooks"],
+    ["opencode", OpenCodeProviderOptionsSchema, { mcp: {} }, "mcp"],
+  ])("never passes on Clisbot-owned or executable %s keys", (provider, schema, options, key) => {
+    const warnings: string[][] = [];
+    const parsed = validateProviderOptions(provider, schema, options, (_provider, keys) =>
+      warnings.push(keys),
     );
+    expect(parsed).toEqual({});
+    expect(warnings).toEqual([[key]]);
   });
 
   test("all schemas reject non-JSON values", () => {
     const unsafe = { permission: { bash: () => true } };
     expect(z.json().safeParse(unsafe).success).toBe(false);
     expect(OpenCodeProviderOptionsSchema.safeParse(unsafe).success).toBe(false);
+  });
+});
+
+// Production (2026-12-06): a Hub from before v2.2.6 sends composer values as legacy
+// `featureValues`, which this Host folds into providerOptions. It adds `auto_accept` for a Route
+// that accepts automatically and copies `plan_mode`/`service_tier` across providers. A 2.2.5
+// Host ignored keys a provider did not have; the strict schemas failed every such Agent create
+// ("Invalid providerOptions for 'claude': Unrecognized keys").
+describe("options an older Hub sends", () => {
+  const collect = () => {
+    const warnings: { provider: string; keys: string[] }[] = [];
+    return {
+      warnings,
+      warn: (provider: string, keys: string[]) => warnings.push({ provider, keys }),
+    };
+  };
+  const hubFeatureValues = { auto_accept: true, plan_mode: true, service_tier: "fast" };
+
+  test("Claude drops the keys it never had and keeps its own", () => {
+    const { warnings, warn } = collect();
+    const { providerOptions } = foldFeatureValues({
+      featureValues: { ...hubFeatureValues, fast_mode: true },
+    });
+    expect(
+      validateProviderOptions("claude", ClaudeProviderOptionsSchema, providerOptions, warn),
+    ).toEqual({
+      fast_mode: true,
+    });
+    expect(warnings).toEqual([
+      { provider: "claude", keys: ["auto_accept", "plan_mode", "service_tier"] },
+    ]);
+  });
+
+  test("Codex keeps plan_mode and service_tier and drops auto_accept", () => {
+    const { warnings, warn } = collect();
+    const { providerOptions } = foldFeatureValues({ featureValues: hubFeatureValues });
+    expect(
+      validateProviderOptions("codex", CodexProviderOptionsSchema, providerOptions, warn),
+    ).toEqual({
+      plan_mode: true,
+      service_tier: "fast",
+    });
+    expect(warnings).toEqual([{ provider: "codex", keys: ["auto_accept"] }]);
+  });
+
+  test("a known key with an invalid value still fails, naming only that key", () => {
+    const attempt = () =>
+      validateProviderOptions(
+        "codex",
+        CodexProviderOptionsSchema,
+        { auto_accept: true, sandbox_mode: "everything" },
+        () => undefined,
+      );
+    expect(attempt).toThrow("providerOptions.sandbox_mode");
+    expect(attempt).not.toThrow("auto_accept");
+  });
+
+  test("an unknown nested key is dropped with its path", () => {
+    const { warnings, warn } = collect();
+    expect(
+      validateProviderOptions(
+        "claude",
+        ClaudeProviderOptionsSchema,
+        { sandbox: { enabled: true, legacy: 1 } },
+        warn,
+      ),
+    ).toEqual({ sandbox: { enabled: true } });
+    expect(warnings).toEqual([{ provider: "claude", keys: ["sandbox.legacy"] }]);
+  });
+
+  test("a live patch loses only the unknown keys, so its null removals survive", () => {
+    expect(
+      stripUnknownProviderOptions(
+        "claude",
+        ClaudeProviderOptionsSchema,
+        { auto_accept: true, fast_mode: null },
+        () => undefined,
+      ),
+    ).toEqual({ fast_mode: null });
+  });
+
+  test("an Agent create from such a Hub reaches Claude with the legacy keys dropped", async () => {
+    const logger = createTestLogger();
+    const registry = buildProviderRegistry(logger, {});
+    const manager = new AgentManager({
+      logger,
+      clients: { claude: registry.claude.createClient(logger) },
+      providerDefinitions: { claude: registry.claude },
+    });
+    const created = await manager.createAgent(
+      {
+        provider: "claude",
+        cwd: "/tmp",
+        model: "sonnet",
+        providerOptions: foldFeatureValues({ featureValues: hubFeatureValues }).providerOptions,
+      },
+      undefined,
+      { workspaceId: undefined },
+    );
+    try {
+      expect(created.provider).toBe("claude");
+    } finally {
+      await manager.closeAgent?.(created.id).catch(() => undefined);
+    }
   });
 });
 

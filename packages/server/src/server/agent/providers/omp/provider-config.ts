@@ -5,6 +5,8 @@ import { OMP_MODES } from "@clisbot/protocol/provider-manifest";
 import { z } from "zod";
 
 import type { ProviderRuntimeSettings } from "../../provider-launch-config.js";
+import type { ProviderOptions } from "@clisbot/protocol/agent-types";
+import { validateProviderOptions } from "../../provider-options.js";
 
 const DEFAULT_OMP_MODE_ID = "full";
 const DEFAULT_OMP_READY_TIMEOUT_MS = 20_000;
@@ -134,7 +136,12 @@ export function resolveOmpProviderOptions(providerOptions: unknown): {
   runtimeOptions: OmpRuntimeOptions;
   modelRoles: OmpModelRoles;
 } {
-  const options = OmpProviderOptionsSchema.parse(providerOptions ?? {});
+  const options =
+    validateProviderOptions(
+      "omp",
+      OmpProviderOptionsSchema,
+      (providerOptions ?? {}) as ProviderOptions,
+    ) ?? {};
   const configuredRpcTimeoutMs = options.rpcTimeoutMs;
   return {
     runtimeOptions: {

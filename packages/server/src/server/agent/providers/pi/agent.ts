@@ -1,3 +1,5 @@
+import type { ProviderOptions } from "@clisbot/protocol/agent-types";
+import { validateProviderOptions } from "../../provider-options.js";
 import type { AutomaticPermissionResponder } from "../../agent-sdk-types.js";
 import { mapCustomMessageToToolCall } from "../custom-message.js";
 import { randomUUID } from "node:crypto";
@@ -129,6 +131,11 @@ const CLISBOT_PI_COMMAND_RESULT_MARKER = "CLISBOT_COMMAND_RESULT";
 const DEFAULT_PI_EXTENSION_RESULT_TIMEOUT_MS = 30_000;
 const DEFAULT_PI_RPC_TIMEOUT_MS = 60_000;
 const QUESTION_RESPONSE_HEADER = "Response";
+
+/** Pi's options; a key Pi does not know is dropped with a warning (`provider-options.ts`). */
+function parsePiProviderOptions(options: ProviderOptions | undefined) {
+  return validateProviderOptions("pi", PiProviderOptionsSchema, options ?? {})!;
+}
 
 export const PiProviderOptionsSchema = z
   .object({
@@ -2669,7 +2676,7 @@ export class PiRpcAgentClient implements AgentClient {
     config: AgentSessionConfig,
     launchContext?: AgentLaunchContext,
   ): Promise<AgentSession> {
-    const providerOptions = PiProviderOptionsSchema.parse(config.providerOptions ?? {});
+    const providerOptions = parsePiProviderOptions(config.providerOptions ?? {});
     const runtime = this.resolveRuntime(providerOptions.rpcTimeoutMs);
     const mcpEnv = {
       ...this.runtimeSettings?.env,
@@ -2731,9 +2738,7 @@ export class PiRpcAgentClient implements AgentClient {
     const resumeConfig = buildResumeConfig(persistenceMetadata, overrides, this.provider);
     const processCwd = await resolveResumeProcessCwd(resumeConfig.cwd, options?.purpose);
 
-    const providerOptions = PiProviderOptionsSchema.parse(
-      resumeConfig.config.providerOptions ?? {},
-    );
+    const providerOptions = parsePiProviderOptions(resumeConfig.config.providerOptions ?? {});
     const runtime = this.resolveRuntime(providerOptions.rpcTimeoutMs);
     const mcpEnv = {
       ...this.runtimeSettings?.env,
@@ -2832,7 +2837,7 @@ export class PiRpcAgentClient implements AgentClient {
     options: FetchCatalogOptions,
     context?: ProviderRefreshContext,
   ): Promise<ProviderCatalog> {
-    const providerOptions = PiProviderOptionsSchema.parse(options.providerOptions ?? {});
+    const providerOptions = parsePiProviderOptions(options.providerOptions ?? {});
     const runtime = this.resolveRuntime(providerOptions.rpcTimeoutMs);
     let runtimeSession: PiRuntimeSession | undefined;
     let closePromise: Promise<void> | undefined;
@@ -2885,7 +2890,7 @@ export class PiRpcAgentClient implements AgentClient {
   ): Promise<ImportableProviderSession[]> {
     return await listPiImportableSessions({
       ...options,
-      sessionDir: PiProviderOptionsSchema.parse(options?.providerOptions ?? {}).sessionDir,
+      sessionDir: parsePiProviderOptions(options?.providerOptions ?? {}).sessionDir,
       runtimeSettings: this.runtimeSettings,
     });
   }
