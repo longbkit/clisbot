@@ -15,7 +15,13 @@ const USAGE = "https://api.anthropic.com/api/oauth/usage";
 /** One Claude home whose `.credentials.json` a rotation tool can swap between accounts. */
 let claudeHome: string;
 let now: number;
-const lookup = () => ({ claudeHome, home: claudeHome, env: {}, now: () => now });
+const lookup = () => ({
+  claudeHome,
+  home: claudeHome,
+  env: {},
+  platform: "linux" as const,
+  now: () => now,
+});
 
 beforeEach(() => {
   claudeHome = mkdtempSync(join(tmpdir(), "claude-rotation-"));

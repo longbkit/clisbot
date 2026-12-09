@@ -7,6 +7,7 @@ import {
   discover as discoverClaude,
   fetchUsage as fetchClaudeUsage,
 } from "../../../../../../plugins/claude-usage-source/server/usage.js";
+import { MIN_USAGE_INTERVAL_MS } from "../../../../../../plugins/claude-usage-source/server/usage-reading.js";
 import { inputSchema as claudeInputSchema } from "../../../../../../plugins/claude-usage-source/shared/input.js";
 import {
   discoverSession as discoverCursorSession,
@@ -16,6 +17,9 @@ import { inputSchema as cursorInputSchema } from "../../../../../../plugins/curs
 
 test("switching a shared Claude home replaces the account without borrowing its usage", async () => {
   const root = await mkdtemp(join(tmpdir(), "claude-accounts-"));
+  const previousCacheDir = process.env.CLISBOT_CLAUDE_USAGE_CACHE_DIR;
+  process.env.CLISBOT_CLAUDE_USAGE_CACHE_DIR = join(root, "usage-cache");
+  let now = Date.parse("2026-12-04T08:00:00Z");
   try {
     const defaultHome = join(root, "default");
     const otherHome = join(root, "other");
@@ -37,7 +41,7 @@ test("switching a shared Claude home replaces the account without borrowing its 
         },
       ],
     ]);
-    const registry = new UsageSourceRegistry(Date.now, 300_000, undefined, {
+    const registry = new UsageSourceRegistry(() => now, 300_000, undefined, {
       hasAgent: (id) => sessions.has(id),
       usageSession: (id) => sessions.get(id) ?? null,
     });
@@ -65,10 +69,12 @@ test("switching a shared Claude home replaces the account without borrowing its 
             home: root,
             env: { CLAUDE_CONFIG_DIR: defaultHome },
             platform: "linux",
+            now: () => now,
           },
           fetchApi,
         ),
-      fetch: (input) => fetchClaudeUsage(claudeInputSchema.parse(input), fetchApi),
+      fetch: (input) =>
+        fetchClaudeUsage(claudeInputSchema.parse(input), fetchApi, { now: () => now }),
     });
     const usage = (reports: Awaited<ReturnType<typeof registry.listReports>>) =>
       Object.fromEntries(
@@ -79,21 +85,39 @@ test("switching a shared Claude home replaces the account without borrowing its 
       "old@example.com": 100,
     });
     await login(defaultHome, "rotated");
+    now += 60_000;
+    expect(
+      usage(await registry.listReports({ reportIds: ["claude:old.org"], forceRefresh: true })),
+    ).toEqual({ "old@example.com": 100 });
+    expect(usageTokens).toEqual(["old"]);
+
+    now += MIN_USAGE_INTERVAL_MS;
+    const rotatedAt = new Date(now).toISOString();
     expect(
       usage(await registry.listReports({ reportIds: ["claude:old.org"], forceRefresh: true })),
     ).toEqual({ "old@example.com": 100 });
     expect(usageTokens).toContain("rotated");
+
     await login(defaultHome, "new");
     usageTokens.length = 0;
+    now += 60_000;
     const [stale] = await registry.listReports({
       reportIds: ["claude:old.org"],
       forceRefresh: true,
     });
-    expect.soft(stale?.report).toEqual({
-      status: "error",
-      error: "This Claude login now belongs to a different account. Refresh the usage list.",
+    expect.soft(stale?.report).toMatchObject({
+      status: "available",
+      observedAt: rotatedAt,
+      windows: [expect.objectContaining({ id: "five_hour", usedPct: 100 })],
+      details: [
+        {
+          id: "last_reading",
+          label: "Last reading",
+          value: "1m ago · login switched to new@example.com",
+          tone: "warning",
+        },
+      ],
     });
-    expect.soft(stale?.lastSuccessful?.report.windows[0]?.usedPct).toBe(100);
     expect.soft(usageTokens).toEqual([]);
 
     const host = await registry.listReports({ forceRefresh: true });
@@ -114,6 +138,8 @@ test("switching a shared Claude home replaces the account without borrowing its 
       "old@example.com": 100,
     });
   } finally {
+    if (previousCacheDir === undefined) delete process.env.CLISBOT_CLAUDE_USAGE_CACHE_DIR;
+    else process.env.CLISBOT_CLAUDE_USAGE_CACHE_DIR = previousCacheDir;
     await rm(root, { recursive: true, force: true });
   }
 });
