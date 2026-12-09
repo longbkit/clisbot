@@ -1,7 +1,6 @@
 import { useQueryClient } from "@tanstack/react-query";
 import * as Linking from "expo-linking";
 import { useRouter } from "expo-router";
-import { ZodError } from "zod";
 import {
   createContext,
   memo,
@@ -18,6 +17,11 @@ import { useFetchQuery } from "@/data/query";
 import { i18n } from "@/i18n/i18next";
 import { getColdStartConnectTimeline } from "@/runtime/cold-start-connect";
 import { HubApiClient } from "./api-client";
+import {
+  accountErrorMessage,
+  hubAccountRetryDelay,
+  shouldRetryHubAccountQuery,
+} from "./account-query-retry";
 import type { HubConfiguration } from "./config";
 import { type HubAccountScopeConfiguration, useHubAccountScopes } from "./account-scopes";
 import {
@@ -258,11 +262,13 @@ function EnabledHubAccountController({
     () => ["clisbot", "hub", configuration.origin, "account", invitationId] as const,
     [configuration.origin, invitationId],
   );
+  const accountRetry =
+    queryClient.getDefaultOptions().queries?.retry === false ? false : shouldRetryHubAccountQuery;
   const account = useFetchQuery({
     queryKey: accountQueryKey,
     queryFn: () => readAccountState(transport, invitationId),
     dataShape: "value",
-    retry: shouldRetryHubAccountQuery,
+    retry: accountRetry,
     retryDelay: hubAccountRetryDelay,
     staleTimeMs: 15_000,
   });
@@ -271,7 +277,7 @@ function EnabledHubAccountController({
     queryFn: () => readHubDeviceCapabilities(transport),
     enabled: Boolean(configuration.deviceProfile),
     dataShape: "value",
-    retry: shouldRetryHubAccountQuery,
+    retry: accountRetry,
     retryDelay: hubAccountRetryDelay,
     staleTimeMs: 15_000,
   });
@@ -284,6 +290,7 @@ function EnabledHubAccountController({
     return !result.isError;
   }, [account, configuration.deviceProfile, connection]);
   const refresh = useCallback(async () => {
+    setMutationError(null);
     await refetchAccount();
   }, [refetchAccount]);
   /**
@@ -669,36 +676,6 @@ function EnabledHubAccountController({
   }, [configuration.origin, publish, value]);
   useLayoutEffect(() => () => publish(configuration.origin, null), [configuration.origin, publish]);
   return null;
-}
-
-const MAX_ACCOUNT_QUERY_RETRIES = 2;
-const ACCOUNT_QUERY_RETRY_BASE_DELAY_MS = 250;
-
-/**
- * Bounded retry for transient Hub account and capability failures (network hiccups, 408, 429,
- * 5xx). Definitive 4xx/auth answers and schema validation failures settle immediately.
- */
-export function shouldRetryHubAccountQuery(failureCount: number, error: unknown): boolean {
-  if (failureCount >= MAX_ACCOUNT_QUERY_RETRIES) return false;
-  if (error instanceof ZodError) return false;
-  const status = errorStatus(error);
-  if (status !== null) return status === 408 || status === 429 || status >= 500;
-  return true;
-}
-
-export function hubAccountRetryDelay(attemptIndex: number): number {
-  return ACCOUNT_QUERY_RETRY_BASE_DELAY_MS * 2 ** attemptIndex;
-}
-
-function errorStatus(error: unknown): number | null {
-  if (typeof error !== "object" || error === null) return null;
-  const status: unknown = Reflect.get(error, "status");
-  return typeof status === "number" ? status : null;
-}
-
-function accountErrorMessage(error: unknown, isError: boolean): string | null {
-  if (error instanceof Error && error.message.trim().length > 0) return error.message;
-  return isError ? i18n.t("hub.account.errors.unavailable") : null;
 }
 
 export function useHubAccount(): HubAccountContextValue {

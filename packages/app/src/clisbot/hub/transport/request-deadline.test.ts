@@ -23,13 +23,15 @@ it("settles a request the Hub never answers as unreachable after the deadline", 
   vi.stubGlobal("fetch", fetch);
   const request = fetchWithDeadline("https://hub.example.test/api/x", { method: "GET" }, 15_000);
   const settled = expect(request).rejects.toThrow(
-    new HubUnreachableError("The Hub did not answer within 15 s"),
+    new HubUnreachableError("The Hub did not answer within 15 s", { timedOut: true }),
   );
   await vi.advanceTimersByTimeAsync(14_999);
   expect(fetch.mock.calls[0]![1]!.signal!.aborted).toBe(false);
   await vi.advanceTimersByTimeAsync(1);
   await settled;
-  expect(classifyHubFailure(await request.catch((error: unknown) => error))).toBe("unreachable");
+  const error = await request.catch((caught: unknown) => caught);
+  expect(classifyHubFailure(error)).toBe("unreachable");
+  expect(error).toMatchObject({ kind: "unreachable", timedOut: true });
 });
 
 it("keeps the deadline through a body that stalls after the headers", async () => {
@@ -49,6 +51,10 @@ it("keeps the deadline through a body that stalls after the headers", async () =
   const settled = expect(request).rejects.toBeInstanceOf(HubUnreachableError);
   await vi.advanceTimersByTimeAsync(1_000);
   await settled;
+  expect(await request.catch((caught: unknown) => caught)).toMatchObject({
+    kind: "unreachable",
+    timedOut: true,
+  });
 });
 
 it("reports a refused connection as unreachable and returns readable answers", async () => {
@@ -60,9 +66,15 @@ it("reports a refused connection as unreachable and returns readable answers", a
       .mockResolvedValueOnce(Response.json({ ok: true }, { status: 201 }))
       .mockResolvedValueOnce(new Response(null, { status: 204 })),
   );
-  await expect(fetchWithDeadline("https://hub.example.test/api/x", {})).rejects.toThrow(
-    new HubUnreachableError("Network request failed"),
+  const failed = await fetchWithDeadline("https://hub.example.test/api/x", {}).catch(
+    (caught: unknown) => caught,
   );
+  expect(failed).toBeInstanceOf(HubUnreachableError);
+  expect(failed).toMatchObject({
+    message: "Network request failed",
+    kind: "unreachable",
+    timedOut: false,
+  });
   const created = await fetchWithDeadline("https://hub.example.test/api/x", {});
   expect({ status: created.status, body: await created.json() }).toEqual({
     status: 201,
@@ -77,6 +89,10 @@ it("stops waiting on a request that cannot be aborted", async () => {
   const settled = expect(request).rejects.toBeInstanceOf(HubUnreachableError);
   await vi.advanceTimersByTimeAsync(2_000);
   await settled;
+  expect(await request.catch((caught: unknown) => caught)).toMatchObject({
+    kind: "unreachable",
+    timedOut: true,
+  });
 });
 
 it("classifies only explicit Hub answers as sign-in or revocation", () => {

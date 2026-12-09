@@ -9,8 +9,8 @@ const hub = vi.hoisted(() => ({
   loading: false,
   origin: "https://hub.example.test",
   signInKind: "password",
-  state: { status: "signedOut", registration: "open" } as Record<string, unknown>,
-  error: null,
+  state: { status: "signedOut", registration: "open" } as Record<string, unknown> | null,
+  error: null as string | null,
   signedIn: null as Record<string, unknown> | null,
   signIn: vi.fn(async () => {}),
   signUp: vi.fn(async () => {}),
@@ -242,7 +242,9 @@ beforeEach(() => {
   navigation.setParams.mockImplementation((params: { channelConnectionId?: string }) => {
     navigation.params = { ...navigation.params, ...params };
   });
+  hub.signInKind = "password";
   hub.state = { status: "signedOut", registration: "open" };
+  hub.error = null;
   hub.origin = "https://hub.example.test";
   hub.signedIn = null;
   inventory.status = "ready";
@@ -648,3 +650,18 @@ it("opens Hub account sign-in configuration without redirecting it to the Accoun
   expect(screen.getByTestId("hub-login-policy")).toBeTruthy();
   expect(screen.queryByText("Continue with Google")).toBeNull();
 });
+
+it.each(["system-browser", "password"] as const)(
+  "shows the unavailable state with Retry instead of sign-in when account state failed to load (%s)",
+  async (signInKind) => {
+    hub.signInKind = signInKind;
+    hub.state = null;
+    hub.error = "The Hub did not answer within 15 s";
+    render(view());
+    expect(screen.getByRole("alert").textContent).toContain("Hub account state is unavailable");
+    expect(screen.getByRole("alert").textContent).toContain("The Hub did not answer within 15 s");
+    expect(screen.queryByRole("button", { name: "Continue in browser" })).toBeNull();
+    await act(async () => fireEvent.click(screen.getByRole("button", { name: "Retry" })));
+    expect(hub.refresh).toHaveBeenCalledTimes(1);
+  },
+);

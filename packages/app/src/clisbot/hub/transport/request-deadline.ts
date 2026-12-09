@@ -10,10 +10,12 @@ export const HUB_REQUEST_TIMEOUT_MS = 15_000;
 /** The Hub did not answer (offline, VPN, DNS, timeout). Never a statement about access. */
 export class HubUnreachableError extends Error {
   readonly kind = "unreachable";
+  readonly timedOut: boolean;
 
-  constructor(message: string, options?: { cause?: unknown }) {
+  constructor(message: string, options?: { cause?: unknown; timedOut?: boolean }) {
     super(message, options);
     this.name = "HubUnreachableError";
+    this.timedOut = options?.timedOut ?? false;
   }
 }
 
@@ -40,7 +42,12 @@ export async function fetchWithDeadline(
       headers: response.headers,
     });
   } catch (error) {
-    if (timedOut) throw new HubUnreachableError(hubTimeoutMessage(timeoutMs), { cause: error });
+    if (timedOut) {
+      throw new HubUnreachableError(hubTimeoutMessage(timeoutMs), {
+        cause: error,
+        timedOut: true,
+      });
+    }
     // fetch rejects only when no HTTP answer arrived: DNS, refused, TLS, offline.
     throw new HubUnreachableError(error instanceof Error ? error.message : String(error), {
       cause: error,
@@ -58,7 +65,7 @@ export async function withDeadline<T>(
   let timer: ReturnType<typeof setTimeout> | undefined;
   const deadline = new Promise<never>((_, reject) => {
     timer = setTimeout(
-      () => reject(new HubUnreachableError(hubTimeoutMessage(timeoutMs))),
+      () => reject(new HubUnreachableError(hubTimeoutMessage(timeoutMs), { timedOut: true })),
       timeoutMs,
     );
   });
