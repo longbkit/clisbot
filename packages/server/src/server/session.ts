@@ -408,6 +408,14 @@ const LEGACY_PROVIDER_IDS = new Set(["claude", "codex", "opencode"]);
 const FULL_AGENT_ID_PATTERN = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
 const MIN_VERSION_ALL_PROVIDERS = "0.1.45";
 const MIN_VERSION_EXPLICIT_WORKSPACE_RECOVERY = "0.1.105";
+/**
+ * Git observation reports each changed checkout on its own, and every report rebuilt this
+ * client's whole workspace directory (every agent, workspace, project and terminal), so a
+ * background fetch across N repos cost N full rebuilds per connected client. Reports that
+ * land within this window share one rebuild. Checkout status for an open Changes panel is a
+ * separate, immediate emit; only the sidebar descriptor waits.
+ */
+export const OBSERVED_WORKSPACE_UPDATE_COALESCE_MS = 1_000;
 function errorToFriendlyMessage(error: unknown): string {
   if (error instanceof Error) return error.message;
   if (typeof error === "string") return error;
@@ -984,6 +992,13 @@ export class Session {
     { owner: OwnedSubscription; events: Set<SessionEventSubscription>; notifications: boolean }
   >();
   private readonly workspaceUpdateTails = new Map<string, Promise<void>>();
+  /** Checkouts git observation reported since the pending coalesced rebuild was scheduled. */
+  private readonly observedWorkspaceCwds = new Set<string>();
+  private observedWorkspaceFlush: {
+    done: Promise<void>;
+    timer: NodeJS.Timeout;
+    release: () => void;
+  } | null = null;
   private readonly terminalManager: TerminalManager | null;
   private readonly providerSnapshotManager: ProviderSnapshotManager;
   private readonly serviceProxy: ServiceProxySubsystem | null;
@@ -1297,7 +1312,7 @@ export class Session {
     });
     this.workspaceGitObserver = createWorkspaceGitObserverService({
       workspaceGitService: this.workspaceGitService,
-      emitWorkspaceUpdateForCwd: (cwd) => this.emitWorkspaceUpdateForCwd(cwd),
+      emitWorkspaceUpdateForCwd: (cwd) => this.emitObservedWorkspaceUpdateForCwd(cwd),
       emitStatusUpdate: (cwd, snapshot) => this.checkoutSession.emitStatusUpdate(cwd, snapshot),
       onBranchChanged,
       logger: this.sessionLogger,
@@ -7873,12 +7888,37 @@ export class Session {
   // not a cwd → id ownership lookup: git never resolves which workspace owns a
   // path. See `workspaceIdsOnCheckout`.
   private async emitWorkspaceUpdateForCwd(cwd: string, options?: {}): Promise<void> {
+    await this.emitWorkspaceUpdateForCwds([cwd], options);
+  }
+
+  private async emitWorkspaceUpdateForCwds(cwds: readonly string[], options?: {}): Promise<void> {
     if (this.workspaceUpdatesSubscriptions.size === 0) return;
-    const workspaceIds = workspaceIdsOnCheckout(await this.workspaceRegistry.listActive(), cwd);
+    const active = await this.workspaceRegistry.listActive();
+    const workspaceIds = cwds.flatMap((cwd) => workspaceIdsOnCheckout(active, cwd));
     if (workspaceIds.length === 0) {
       return;
     }
     await this.emitWorkspaceUpdatesForWorkspaceIds(workspaceIds, options);
+  }
+
+  /** A git observation report: shares one rebuild with the others in its window. */
+  private emitObservedWorkspaceUpdateForCwd(cwd: string): Promise<void> {
+    this.observedWorkspaceCwds.add(cwd);
+    if (this.observedWorkspaceFlush) return this.observedWorkspaceFlush.done;
+    let timer!: NodeJS.Timeout;
+    let release!: () => void;
+    const done = new Promise<void>((settle) => {
+      release = settle;
+      timer = setTimeout(settle, OBSERVED_WORKSPACE_UPDATE_COALESCE_MS);
+    }).then(() => {
+      this.observedWorkspaceFlush = null;
+      const cwds = [...this.observedWorkspaceCwds];
+      this.observedWorkspaceCwds.clear();
+      if (this.isCleanedUp) return;
+      return this.emitWorkspaceUpdateForCwds(cwds);
+    });
+    this.observedWorkspaceFlush = { done, timer, release };
+    return done;
   }
 
   private async handleFetchAgents(
@@ -11097,6 +11137,11 @@ export class Session {
     this.unsubscribePluginChanges = null;
     this.unsubscribeWorkspaceMutations?.();
     this.unsubscribeWorkspaceMutations = null;
+    // Settles the pending flush; it sees the session cleaned up and rebuilds nothing.
+    if (this.observedWorkspaceFlush) {
+      clearTimeout(this.observedWorkspaceFlush.timer);
+      this.observedWorkspaceFlush.release();
+    }
     this.agentUpdates.dispose();
     await this.hubExecutionController?.cleanup();
     if (this.unsubscribeTerminalWorkspaceContributionEvents) {
