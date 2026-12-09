@@ -8,6 +8,7 @@ import type {
 } from "../../../agent-sdk-types.js";
 
 import { OpenCodeProviderOptionsSchema, buildOpenCodePermissionRules } from "../options.js";
+import { validateProviderOptions } from "../../../provider-options.js";
 
 import { modelRef } from "./mapping.js";
 
@@ -17,7 +18,11 @@ export const controls: AgentOptionControl[] = [
 export function permissionRules(config: AgentSessionConfig): PermissionRuleset {
   const rules =
     buildOpenCodePermissionRules(
-      OpenCodeProviderOptionsSchema.parse(config.providerOptions ?? {}),
+      validateProviderOptions(
+        "opencode",
+        OpenCodeProviderOptionsSchema,
+        config.providerOptions ?? {},
+      ) ?? {},
       undefined,
     ) ?? [];
   const grants: PermissionRuleset = (config.toolPolicy?.preapproved ?? []).map((grant) => ({

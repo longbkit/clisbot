@@ -9,7 +9,12 @@ import { ClaudeResultMeter } from "./metrics.js";
 import { ClaudeRuntimeSafety } from "./runtime-safety.js";
 import type { ProviderOptions } from "@clisbot/protocol/agent-types";
 import { applyProviderOptionsPatch } from "../../option-controls.js";
-import { assertChangesAreLive, validateProviderOptions } from "../../provider-options.js";
+import {
+  assertChangesAreLive,
+  stripUnknownProviderOptions,
+  validateProviderOptions,
+  warnUnknownOptions,
+} from "../../provider-options.js";
 import type { ChildProcess } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import fs from "node:fs";
@@ -1981,7 +1986,12 @@ export class ClaudeAgentClient implements AgentClient {
     }
     const model = config.model?.trim();
     const providerOptions =
-      validateProviderOptions("claude", ClaudeProviderOptionsSchema, config.providerOptions) ?? {};
+      validateProviderOptions(
+        "claude",
+        ClaudeProviderOptionsSchema,
+        config.providerOptions,
+        warnUnknownOptions(this.logger),
+      ) ?? {};
     return {
       ...config,
       provider: "claude",
@@ -3166,7 +3176,14 @@ class ClaudeAgentSession implements AgentSession {
     }
   }
 
-  async applyOptions(options: ProviderOptions): Promise<void> {
+  async applyOptions(requested: ProviderOptions): Promise<void> {
+    // An older Hub's legacy key is dropped before it can read as a change the session cannot apply.
+    const options = stripUnknownProviderOptions(
+      "claude",
+      ClaudeProviderOptionsSchema,
+      requested,
+      warnUnknownOptions(this.logger),
+    );
     // Replacing a started query ends background work, so only flag settings can change live.
     if (this.query || this.queryStarting) {
       assertChangesAreLive({
