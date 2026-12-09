@@ -259,7 +259,9 @@ already had 8 s handshake and 16 s request deadlines in `HubDeviceTransport`.
 
 The desktop main process refreshes the Hub sign-in itself (`packages/desktop/src/features/hub-client.ts`).
 Access tokens last 1 hour, so it refreshes hourly, and it ends the sign-in only when
-the Hub answers `400 invalid_grant`, as the browser and native transports do. A network error,
+the Hub answers `400 invalid_grant`, as the browser and native transports do. Membership removal,
+password resets, and `deviceAccess`-enabled Hub revocations remain immediate, while stateless
+bearer JWTs on non-`deviceAccess` Hubs expire within 1 hour. A network error,
 timeout (15 s), 5xx or 429 keeps the stored credential, fails that request as unreachable and
 retries on the next one. It logs the reason either way (`[hub-client]` in the main-process log).
 

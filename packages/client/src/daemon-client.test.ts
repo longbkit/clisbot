@@ -3588,7 +3588,7 @@ test("keeps default connect timeout shorter than session RPC waiters", async () 
   }
 });
 
-test("foreground tears down a silently dead socket after two fresh ten-second windows and reconnects at once", async () => {
+test("foreground tears down a silently dead socket after two fresh eight-second windows and reconnects at once", async () => {
   useHeartbeatClock();
   const first = new FakeDaemon();
   const second = new FakeDaemon();
@@ -3607,11 +3607,11 @@ test("foreground tears down a silently dead socket after two fresh ten-second wi
 
   client.ensureConnected({ verify: true });
   expect(first.pingTimestamps()).toEqual(["0s"]);
-  await vi.advanceTimersByTimeAsync(10_000);
+  await vi.advanceTimersByTimeAsync(8_000);
   // The first silent window is followed by a second check at once, not ten seconds later.
   expect(first.closesFromClient()).toEqual([]);
-  expect(first.pingTimestamps()).toEqual(["0s", "10s"]);
-  await vi.advanceTimersByTimeAsync(9_999);
+  expect(first.pingTimestamps()).toEqual(["0s", "8s"]);
+  await vi.advanceTimersByTimeAsync(7_999);
   expect(first.closesFromClient()).toEqual([]);
   await vi.advanceTimersByTimeAsync(1);
   expect(first.closesFromClient()).toEqual([{ code: 1001, reason: "Liveness check timed out" }]);
@@ -3621,7 +3621,7 @@ test("foreground tears down a silently dead socket after two fresh ten-second wi
   expect(client.getConnectionState()).toEqual({ status: "connected" });
   // The replacement runs the normal heartbeat cadence.
   await vi.advanceTimersByTimeAsync(10_000);
-  expect(second.pingTimestamps()).toEqual(["30s"]);
+  expect(second.pingTimestamps()).toEqual(["26s"]);
   expect(second.closesFromClient()).toEqual([]);
 });
 
@@ -3644,10 +3644,68 @@ test("foreground verification leaves reconnect disabled for an external retry ow
   const connection = client.connect();
   daemon.openConnection();
   await connection;
-  client.verifyConnection();
-  await vi.advanceTimersByTimeAsync(20_000);
+  client.verifyConnection({ mode: "foreground" });
+  // Survives past the 3s immediate probe deadline and through both 8s foreground windows.
+  await vi.advanceTimersByTimeAsync(3_000);
+  expect(client.getConnectionState()).toEqual({ status: "connected" });
+  expect(daemon.closesFromClient()).toEqual([]);
+  await vi.advanceTimersByTimeAsync(5_000);
+  expect(client.getConnectionState()).toEqual({ status: "connected" });
+  expect(daemon.pingTimestamps()).toEqual(["0s", "8s"]);
+  await vi.advanceTimersByTimeAsync(7_999);
+  expect(client.getConnectionState()).toEqual({ status: "connected" });
+  expect(daemon.closesFromClient()).toEqual([]);
+  await vi.advanceTimersByTimeAsync(1);
   expect(attempts).toBe(1);
-  expect(client.getConnectionState().status).toBe("disconnected");
+  expect(client.getConnectionState()).toEqual({
+    status: "disconnected",
+    reason: "Liveness check timed out (8000ms)",
+  });
+  await vi.advanceTimersByTimeAsync(10_000);
+  expect(attempts).toBe(1);
+});
+
+test("immediate verifyConnection tears down at 3s and is superseded by foreground mode", async () => {
+  useHeartbeatClock();
+  const immediateDaemon = new FakeDaemon();
+  immediateDaemon.daemonGoesSilent();
+  const immediateClient = new DaemonClient({
+    url: "ws://test",
+    clientId: "immediate-verify",
+    logger: noopLogger,
+    reconnect: { enabled: false },
+    transportFactory: () => immediateDaemon.transport,
+  });
+  clients.push(immediateClient);
+  const immediateConn = immediateClient.connect();
+  immediateDaemon.openConnection();
+  await immediateConn;
+  immediateClient.verifyConnection();
+  await vi.advanceTimersByTimeAsync(2_999);
+  expect(immediateClient.getConnectionState()).toEqual({ status: "connected" });
+  await vi.advanceTimersByTimeAsync(1);
+  expect(immediateClient.getConnectionState().status).toBe("disconnected");
+
+  // A transient offline immediate probe superseded by foreground verification must not close at 3s.
+  const resumedDaemon = new FakeDaemon();
+  resumedDaemon.daemonAnswersPingsAfter("5s");
+  const resumedClient = new DaemonClient({
+    url: "ws://test",
+    clientId: "immediate-then-foreground",
+    logger: noopLogger,
+    reconnect: { enabled: false },
+    transportFactory: () => resumedDaemon.transport,
+  });
+  clients.push(resumedClient);
+  const resumedConn = resumedClient.connect();
+  resumedDaemon.openConnection();
+  await resumedConn;
+  resumedClient.verifyConnection();
+  await vi.advanceTimersByTimeAsync(500);
+  resumedClient.verifyConnection({ mode: "foreground" });
+  await vi.advanceTimersByTimeAsync(6_000);
+  expect(resumedClient.getConnectionState()).toEqual({ status: "connected" });
+  expect(resumedDaemon.closesFromClient()).toEqual([]);
 });
 
 test("foreground verification preserves a healthy socket and deduplicates simultaneous checks", async () => {
@@ -3704,14 +3762,14 @@ test("chunks prevent heartbeat misses until silence causes two misses", async ()
     }),
   );
   // Progress inside the foreground window returned the heartbeat to its normal cadence.
-  expect(daemon.pingTimestamps()).toEqual(["0s", "20s"]);
-  await vi.advanceTimersByTimeAsync(24_000);
+  expect(daemon.pingTimestamps()).toEqual(["0s", "18s"]);
+  await vi.advanceTimersByTimeAsync(22_000);
   expect(daemon.closesFromClient()).toEqual([]);
-  expect(daemon.pingTimestamps()).toEqual(["0s", "20s", "45s"]);
+  expect(daemon.pingTimestamps()).toEqual(["0s", "18s", "43s"]);
   await vi.advanceTimersByTimeAsync(24_999);
   expect(daemon.closesFromClient()).toEqual([]);
   await vi.advanceTimersByTimeAsync(1);
-  expect(daemon.pingTimestamps()).toEqual(["0s", "20s", "45s", "70s"]);
+  expect(daemon.pingTimestamps()).toEqual(["0s", "18s", "43s", "68s"]);
   expect(daemon.closesFromClient()).toEqual([{ code: 1001, reason: "Liveness check timed out" }]);
 });
 
@@ -3731,16 +3789,16 @@ test("foreground preserves a multi-MB transfer with its pong queued behind chunk
   daemon.openConnection();
   await connection;
   client.ensureConnected({ verify: true });
-  await vi.advanceTimersByTimeAsync(8_001);
+  await vi.advanceTimersByTimeAsync(6_001);
   expect(daemon.closesFromClient()).toEqual([]);
   for (let index = 0; index < 6; index++) {
     await vi.advanceTimersByTimeAsync(4_000);
     daemon.receiveChunk(index === 0);
     expect(daemon.closesFromClient()).toEqual([]);
   }
-  // The first chunk landed twelve seconds after foreground: the first window was silent, the
+  // The first chunk landed ten seconds after foreground: the first window was silent, the
   // second saw progress, so the cycle ended without a teardown and the cadence is normal again.
-  expect(daemon.pingTimestamps()).toEqual(["0s", "10s", "30s"]);
+  expect(daemon.pingTimestamps()).toEqual(["0s", "8s", "26s"]);
   daemon.finishTransfer();
   await vi.advanceTimersByTimeAsync(30_000);
   expect(client.getConnectionState()).toEqual({ status: "connected" });
@@ -3770,8 +3828,8 @@ test("chunk progress beyond the daemon lease keeps sending heartbeat pings", asy
     // even though the response and all queued pongs are still in flight.
     const now = (index + 1) * 4;
     const expected = ["0s"];
-    if (now >= 20) expected.push("20s");
-    if (now >= 45) expected.push("45s");
+    if (now >= 18) expected.push("18s");
+    if (now >= 43) expected.push("43s");
     expect(daemon.pingTimestamps()).toEqual(expected);
     expect(daemon.closesFromClient()).toEqual([]);
   }
@@ -3816,10 +3874,10 @@ test("foreground supersedes a heartbeat that straddled the suspension without co
   client.ensureConnected({ verify: true });
   expect(first.pingTimestamps()).toEqual(["10s", "24.99s"]);
   await vi.advanceTimersByTimeAsync(10); // the stale deadline passes without a miss
-  await vi.advanceTimersByTimeAsync(9_990);
+  await vi.advanceTimersByTimeAsync(7_990);
   expect(first.closesFromClient()).toEqual([]);
-  expect(first.pingTimestamps()).toEqual(["10s", "24.99s", "34.99s"]);
-  await vi.advanceTimersByTimeAsync(10_000);
+  expect(first.pingTimestamps()).toEqual(["10s", "24.99s", "32.99s"]);
+  await vi.advanceTimersByTimeAsync(8_000);
   expect(first.closesFromClient()).toEqual([{ code: 1001, reason: "Liveness check timed out" }]);
   expect(attempts()).toBe(2);
 });
@@ -3836,11 +3894,11 @@ test("foreground does not inherit a miss recorded before the app was suspended",
   await vi.advanceTimersByTimeAsync(25_000); // ping at 10s missed at 25s, before or during suspension
   client.ensureConnected({ verify: true });
   expect(first.pingTimestamps()).toEqual(["10s", "25s"]);
-  await vi.advanceTimersByTimeAsync(10_000);
+  await vi.advanceTimersByTimeAsync(8_000);
   // Two fresh windows: the old miss would have torn down here.
   expect(first.closesFromClient()).toEqual([]);
-  expect(first.pingTimestamps()).toEqual(["10s", "25s", "35s"]);
-  await vi.advanceTimersByTimeAsync(10_000);
+  expect(first.pingTimestamps()).toEqual(["10s", "25s", "33s"]);
+  await vi.advanceTimersByTimeAsync(8_000);
   expect(first.closesFromClient()).toEqual([{ code: 1001, reason: "Liveness check timed out" }]);
   expect(attempts()).toBe(2);
 });
@@ -3856,10 +3914,10 @@ test("a slow but healthy socket survives foreground after a miss before the susp
   await vi.advanceTimersByTimeAsync(25_000); // one miss
   daemon.daemonAnswersPingsAfter("7s");
   client.ensureConnected({ verify: true });
-  await vi.advanceTimersByTimeAsync(10_000);
-  // Transient 7s resume/VPN latency clears within the first 10s foreground window.
+  await vi.advanceTimersByTimeAsync(8_000);
+  // Transient 7s resume/VPN latency clears within the first 8s foreground window.
   expect(daemon.pingTimestamps()).toEqual(["10s", "25s"]);
-  await vi.advanceTimersByTimeAsync(50_000);
+  await vi.advanceTimersByTimeAsync(52_000);
   expect(daemon.closesFromClient()).toEqual([]);
   expect(client.getConnectionState()).toEqual({ status: "connected" });
   expect(attempts()).toBe(1);
@@ -3868,20 +3926,20 @@ test("a slow but healthy socket survives foreground after a miss before the susp
 test("a pong that arrives after the first foreground window keeps the connection and restores the cadence", async () => {
   useHeartbeatClock();
   const daemon = new FakeDaemon();
-  daemon.daemonAnswersPingsAfter("10.5s");
+  daemon.daemonAnswersPingsAfter("8.5s");
   const { client, attempts } = connectThroughReplacements("slow-pong", [daemon]);
   const connection = client.connect();
   daemon.openConnection();
   await connection;
   client.ensureConnected({ verify: true });
-  await vi.advanceTimersByTimeAsync(10_000);
-  expect(daemon.pingTimestamps()).toEqual(["0s", "10s"]);
-  await vi.advanceTimersByTimeAsync(50_000);
+  await vi.advanceTimersByTimeAsync(8_000);
+  expect(daemon.pingTimestamps()).toEqual(["0s", "8s"]);
+  await vi.advanceTimersByTimeAsync(52_000);
   expect(client.getConnectionState()).toEqual({ status: "connected" });
   expect(daemon.closesFromClient()).toEqual([]);
   expect(attempts()).toBe(1);
   // After the late pong the heartbeat runs ten seconds after each settled probe again.
-  expect(daemon.pingTimestamps()).toEqual(["0s", "10s", "20.5s", "41s"]);
+  expect(daemon.pingTimestamps()).toEqual(["0s", "8s", "18.5s", "37s", "55.5s"]);
 });
 
 test("a latency measurement outstanding at foreground keeps its own deadline, then the cycle runs", async () => {
@@ -3908,10 +3966,10 @@ test("a latency measurement outstanding at foreground keeps its own deadline, th
     expect.objectContaining({ message: "Latency measurement timed out (1000ms)" }),
   );
   expect(first.closesFromClient()).toEqual([]);
-  await vi.advanceTimersByTimeAsync(10_000);
-  expect(first.pingTimestamps()).toEqual(["0s", "1s", "11s"]);
+  await vi.advanceTimersByTimeAsync(8_000);
+  expect(first.pingTimestamps()).toEqual(["0s", "1s", "9s"]);
   expect(first.closesFromClient()).toEqual([]);
-  await vi.advanceTimersByTimeAsync(10_000);
+  await vi.advanceTimersByTimeAsync(8_000);
   expect(first.closesFromClient()).toEqual([{ code: 1001, reason: "Liveness check timed out" }]);
   expect(attempts()).toBe(2);
 });
@@ -3933,9 +3991,9 @@ test("a shared latency probe's activity from before foreground does not satisfy 
   // The measurement's own deadline passed; the foreground cycle starts its first fresh window now.
   expect(first.closesFromClient()).toEqual([]);
   expect(first.pingTimestamps()).toEqual(["0s", "5s"]);
-  await vi.advanceTimersByTimeAsync(10_000);
-  expect(first.pingTimestamps()).toEqual(["0s", "5s", "15s"]);
-  await vi.advanceTimersByTimeAsync(10_000);
+  await vi.advanceTimersByTimeAsync(8_000);
+  expect(first.pingTimestamps()).toEqual(["0s", "5s", "13s"]);
+  await vi.advanceTimersByTimeAsync(8_000);
   expect(first.closesFromClient()).toEqual([{ code: 1001, reason: "Liveness check timed out" }]);
   expect(attempts()).toBe(2);
 });
@@ -3966,25 +4024,25 @@ test("a latency measurement that joined a heartbeat probe survives the foregroun
 test("a joined latency measurement outlives a silent foreground window until its own deadline", async () => {
   useHeartbeatClock();
   const daemon = new FakeDaemon();
-  daemon.daemonAnswersPingsAfter("12s");
+  daemon.daemonAnswersPingsAfter("10s");
   const { client, attempts } = connectThroughReplacements("latency-outlives-window", [daemon]);
   const connection = client.connect();
   daemon.openConnection();
   await connection;
   await vi.advanceTimersByTimeAsync(10_000); // the first heartbeat ping is outstanding
-  const measurement = client.measureLatency({ timeoutMs: 15_000 });
+  const measurement = client.measureLatency({ timeoutMs: 12_000 });
   await vi.advanceTimersByTimeAsync(1_000);
   client.ensureConnected({ verify: true });
-  await vi.advanceTimersByTimeAsync(10_000); // the first window closes silent at 21s
-  expect(daemon.pingTimestamps()).toEqual(["10s", "11s", "21s"]);
-  // The heartbeat's pong lands at 22s, inside the second window and before the 25s deadline.
+  await vi.advanceTimersByTimeAsync(8_000); // the first window closes silent at 19s
+  expect(daemon.pingTimestamps()).toEqual(["10s", "11s", "19s"]);
+  // The heartbeat's pong lands at 20s, inside the second window and before the 22s deadline.
   await vi.advanceTimersByTimeAsync(1_000);
-  await expect(measurement).resolves.toBe(12000);
+  await expect(measurement).resolves.toBe(10000);
   await vi.advanceTimersByTimeAsync(10_000);
   expect(client.getConnectionState()).toEqual({ status: "connected" });
   expect(daemon.closesFromClient()).toEqual([]);
   expect(attempts()).toBe(1);
-  expect(daemon.pingTimestamps()).toEqual(["10s", "11s", "21s", "32s"]);
+  expect(daemon.pingTimestamps()).toEqual(["10s", "11s", "19s", "30s"]);
 });
 
 // Fake timers cannot suspend: a suspension is modelled as the wall clock jumping forward while
@@ -4002,11 +4060,11 @@ test("a foreground window that spanned a second suspension is discarded when the
   daemon.openConnection();
   await connection;
   client.ensureConnected({ verify: true });
-  await vi.advanceTimersByTimeAsync(10_000); // window 1 silent, window 2 outstanding
-  expect(daemon.pingTimestamps()).toEqual(["0s", "10s"]);
+  await vi.advanceTimersByTimeAsync(8_000); // window 1 silent, window 2 outstanding
+  expect(daemon.pingTimestamps()).toEqual(["0s", "8s"]);
   await suspendFor(60_000);
   daemon.daemonAnswersPingsAfter("fast"); // the socket is healthy on resume
-  await vi.advanceTimersByTimeAsync(10_000); // window 2's timer fires late
+  await vi.advanceTimersByTimeAsync(8_000); // window 2's timer fires late
   client.ensureConnected({ verify: true }); // then AppState lands
   await vi.advanceTimersByTimeAsync(1_000);
   expect(daemon.closesFromClient()).toEqual([]);
@@ -4023,12 +4081,12 @@ test("a foreground window that spanned a second suspension is discarded when App
   daemon.openConnection();
   await connection;
   client.ensureConnected({ verify: true });
-  await vi.advanceTimersByTimeAsync(10_000);
-  expect(daemon.pingTimestamps()).toEqual(["0s", "10s"]);
+  await vi.advanceTimersByTimeAsync(8_000);
+  expect(daemon.pingTimestamps()).toEqual(["0s", "8s"]);
   await suspendFor(60_000);
   daemon.daemonAnswersPingsAfter("fast");
   client.ensureConnected({ verify: true }); // AppState lands before the queued timer
-  await vi.advanceTimersByTimeAsync(10_000); // window 2's timer fires late
+  await vi.advanceTimersByTimeAsync(8_000); // window 2's timer fires late
   await vi.advanceTimersByTimeAsync(1_000);
   expect(daemon.closesFromClient()).toEqual([]);
   expect(client.getConnectionState()).toEqual({ status: "connected" });
@@ -4048,16 +4106,16 @@ test("a dead socket after a second suspension mid-cycle still gets two fresh win
   first.openConnection();
   await connection;
   client.ensureConnected({ verify: true });
-  await vi.advanceTimersByTimeAsync(10_000);
+  await vi.advanceTimersByTimeAsync(8_000);
   first.receiveChunk(true); // a frame before the second suspension is not evidence after it
   await suspendFor(60_000);
   client.ensureConnected({ verify: true });
-  await vi.advanceTimersByTimeAsync(10_000); // the late timer discards window 2 and starts over
-  expect(first.pingTimestamps()).toEqual(["0s", "10s", "20s"]);
-  await vi.advanceTimersByTimeAsync(10_000);
+  await vi.advanceTimersByTimeAsync(8_000); // the late timer discards window 2 and starts over
+  expect(first.pingTimestamps()).toEqual(["0s", "8s", "16s"]);
+  await vi.advanceTimersByTimeAsync(8_000);
   expect(first.closesFromClient()).toEqual([]);
-  expect(first.pingTimestamps()).toEqual(["0s", "10s", "20s", "30s"]);
-  await vi.advanceTimersByTimeAsync(10_000);
+  expect(first.pingTimestamps()).toEqual(["0s", "8s", "16s", "24s"]);
+  await vi.advanceTimersByTimeAsync(8_000);
   expect(first.closesFromClient()).toEqual([{ code: 1001, reason: "Liveness check timed out" }]);
   expect(attempts()).toBe(2);
 });
@@ -4072,12 +4130,12 @@ test("repeated foreground events share one cycle and do not restart its windows"
   first.openConnection();
   await connection;
   client.ensureConnected({ verify: true });
-  for (let elapsedSeconds = 1; elapsedSeconds <= 19; elapsedSeconds++) {
+  for (let elapsedSeconds = 1; elapsedSeconds <= 15; elapsedSeconds++) {
     await vi.advanceTimersByTimeAsync(1_000);
     client.ensureConnected({ verify: true });
     expect(first.closesFromClient()).toEqual([]);
   }
-  expect(first.pingTimestamps()).toEqual(["0s", "10s"]);
+  expect(first.pingTimestamps()).toEqual(["0s", "8s"]);
   await vi.advanceTimersByTimeAsync(1_000);
   expect(first.closesFromClient()).toEqual([{ code: 1001, reason: "Liveness check timed out" }]);
   expect(attempts()).toBe(2);
@@ -4096,15 +4154,15 @@ test("a late pong from the replaced socket does not count for the replacement", 
   first.openConnection();
   await connection;
   client.ensureConnected({ verify: true });
-  await vi.advanceTimersByTimeAsync(20_000);
+  await vi.advanceTimersByTimeAsync(16_000);
   expect(attempts()).toBe(2);
   second.openConnection();
   client.ensureConnected({ verify: true });
-  expect(second.pingTimestamps()).toEqual(["20s"]);
+  expect(second.pingTimestamps()).toEqual(["16s"]);
   await vi.advanceTimersByTimeAsync(2_000);
   first.daemonSendsPong();
-  await vi.advanceTimersByTimeAsync(18_000);
-  expect(second.pingTimestamps()).toEqual(["20s", "30s"]);
+  await vi.advanceTimersByTimeAsync(14_000);
+  expect(second.pingTimestamps()).toEqual(["16s", "24s"]);
   expect(second.closesFromClient()).toEqual([{ code: 1001, reason: "Liveness check timed out" }]);
   expect(first.closesFromClient()).toEqual([{ code: 1001, reason: "Liveness check timed out" }]);
 });
@@ -4119,11 +4177,11 @@ test("closing the client in the middle of a foreground cycle stops it", async ()
   first.openConnection();
   await connection;
   client.ensureConnected({ verify: true });
-  await vi.advanceTimersByTimeAsync(10_000);
-  expect(first.pingTimestamps()).toEqual(["0s", "10s"]);
+  await vi.advanceTimersByTimeAsync(8_000);
+  expect(first.pingTimestamps()).toEqual(["0s", "8s"]);
   await client.close();
   await vi.advanceTimersByTimeAsync(60_000);
-  expect(first.pingTimestamps()).toEqual(["0s", "10s"]);
+  expect(first.pingTimestamps()).toEqual(["0s", "8s"]);
   expect(first.closesFromClient()).toEqual([{ code: 1000, reason: "Client closed" }]);
   expect(attempts()).toBe(1);
   expect(client.getConnectionState()).toEqual({ status: "disposed" });
@@ -4140,10 +4198,10 @@ test("a foreground teardown with reconnect disabled reports the timeout and stay
   daemon.openConnection();
   await connection;
   client.ensureConnected({ verify: true });
-  await vi.advanceTimersByTimeAsync(20_000);
+  await vi.advanceTimersByTimeAsync(16_000);
   expect(client.getConnectionState()).toEqual({
     status: "disconnected",
-    reason: "Liveness check timed out (10000ms)",
+    reason: "Liveness check timed out (8000ms)",
   });
   await vi.advanceTimersByTimeAsync(10_000);
   expect(attempts()).toBe(1);
@@ -4160,7 +4218,7 @@ test("the immediate reconnect after a foreground teardown backs off normally if 
   first.openConnection();
   await connection;
   client.ensureConnected({ verify: true });
-  await vi.advanceTimersByTimeAsync(20_000);
+  await vi.advanceTimersByTimeAsync(16_000);
   expect(attempts()).toBe(2);
   second.daemonClosesWith("connection refused");
   await vi.advanceTimersByTimeAsync(1_499);

@@ -1,6 +1,10 @@
 import { afterEach, expect, it, vi } from "vitest";
 import { WebSocket, WebSocketServer } from "ws";
-import { DaemonClient, type WebSocketLike } from "@clisbot/client/internal/daemon-client";
+import {
+  DaemonClient,
+  type DaemonTransport,
+  type WebSocketLike,
+} from "@clisbot/client/internal/daemon-client";
 import { defaultHostAppearance } from "@/hosts/appearance";
 import type { HostProfile } from "@/types/host-connection";
 import { HostRuntimeController, isHostRuntimeLocallyConnected } from "./host-runtime";
@@ -20,6 +24,7 @@ vi.mock("@/desktop/daemon/local-credential", () => ({
 
 const cleanup: Array<() => Promise<void> | void> = [];
 afterEach(async () => {
+  vi.useRealTimers();
   for (const close of cleanup.splice(0).toReversed()) await close();
   credential.localOnly = false;
   credential.localId = "direct";
@@ -399,4 +404,129 @@ it("does not retry a locally rejected credential or send it to another route", a
   expect(controller.getSnapshot().authFailureReason).toBe("incorrect_password");
   expect(attempts).toEqual(["direct"]);
   expect(alternate.hellos()).toBe(0);
+});
+
+it("keeps a Hub-managed Host online through >3s foreground ping latency while offline probes stay at 3s", async () => {
+  vi.useFakeTimers();
+  let pingDelayMs: number | null = 5_000;
+  let transportOnMessage: Parameters<DaemonTransport["onMessage"]>[0] | null = null;
+  let transportOnClose: Parameters<DaemonTransport["onClose"]>[0] | null = null;
+  const sentFrames: Array<Record<string, unknown>> = [];
+  const host: HostProfile = {
+    serverId: "route-test",
+    label: "Hub Host",
+    appearance: defaultHostAppearance(),
+    lifecycle: {},
+    createdAt: "2026-10-20",
+    updatedAt: "2026-10-20",
+    preferredConnectionId: "direct",
+    management: {
+      kind: "hub",
+      hubOrigin: "https://hub.example.test",
+      organizationId: "org",
+      daemonId: "daemon",
+      managedAccessMode: "external",
+    },
+    connections: [{ id: "direct", type: "directTcp", endpoint: "127.0.0.1:6868" }],
+  };
+  cleanup.push(
+    registerHostAccessTicketResolver(host.serverId, async () => "test-ticket", host.management, [
+      ...host.connections,
+    ]),
+  );
+  let attempts = 0;
+  const controller = new HostRuntimeController({
+    host,
+    deps: {
+      getClientId: async () => "route-client",
+      connectToDaemon: async () => {
+        throw new Error("Admission must not probe temporary sessions");
+      },
+      createClient: ({ clientId, onAdmissionFailure }) => {
+        attempts += 1;
+        const transport: DaemonTransport = {
+          send(data) {
+            if (typeof data !== "string") return;
+            const frame = JSON.parse(data) as Record<string, unknown>;
+            sentFrames.push(frame);
+            if (frame.type === "hello") {
+              void transportOnMessage?.(
+                JSON.stringify({
+                  type: "session",
+                  message: {
+                    type: "status",
+                    payload: {
+                      status: "server_info",
+                      serverId: "route-test",
+                      hostname: null,
+                      version: null,
+                    },
+                  },
+                }),
+                false,
+              );
+              return;
+            }
+            if (frame.type === "ping" && pingDelayMs !== null) {
+              setTimeout(() => {
+                void transportOnMessage?.(JSON.stringify({ type: "pong" }), false);
+              }, pingDelayMs);
+            }
+          },
+          close(code, reason) {
+            transportOnClose?.({ code, reason });
+          },
+          onMessage(handler) {
+            transportOnMessage = handler;
+            return () => {
+              if (transportOnMessage === handler) transportOnMessage = null;
+            };
+          },
+          onOpen(handler) {
+            queueMicrotask(() => handler());
+            return () => {};
+          },
+          onClose(handler) {
+            transportOnClose = handler;
+            return () => {
+              if (transportOnClose === handler) transportOnClose = null;
+            };
+          },
+          onError() {
+            return () => {};
+          },
+        };
+        return new DaemonClient({
+          url: "ws://127.0.0.1:6868",
+          clientId,
+          transportFactory: () => transport,
+          onAccessRevoked: () => onAdmissionFailure?.(true),
+        });
+      },
+    },
+  });
+  cleanup.push(() => controller.stop());
+
+  await controller.start({ autoProbe: false });
+  expect(controller.getSnapshot().connectionStatus).toBe("online");
+  expect(attempts).toBe(1);
+
+  // Foreground resume triggers 2-window foreground verification, surviving 5s latency (>3s).
+  controller.retryAfterNetworkChange();
+  expect(sentFrames.at(-1)).toEqual({ type: "ping" });
+  await vi.advanceTimersByTimeAsync(4_999);
+  expect(controller.getSnapshot().connectionStatus).toBe("online");
+  expect(controller.getClient()?.getConnectionState()).toEqual({ status: "connected" });
+  await vi.advanceTimersByTimeAsync(1);
+  expect(controller.getSnapshot().connectionStatus).toBe("online");
+  expect(attempts).toBe(1);
+
+  // Offline events still use the fast 3s immediate probe.
+  pingDelayMs = null;
+  controller.verifyIfOnline();
+  await vi.advanceTimersByTimeAsync(2_999);
+  expect(controller.getClient()?.getConnectionState()).toEqual({ status: "connected" });
+  await vi.advanceTimersByTimeAsync(1);
+  expect(controller.getClient()?.getConnectionState().status).toBe("disconnected");
+  expect(attempts).toBe(1);
 });

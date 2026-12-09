@@ -1274,7 +1274,7 @@ const LIVENESS_HEARTBEAT_INTERVAL_MS = 10_000;
 const LIVENESS_HEARTBEAT_TIMEOUT_MS = 15_000;
 // Window of each check after the app returns to the foreground. A socket that silently died
 // while the app was suspended stays OPEN and accepts sends, so only inbound frames prove it.
-const FOREGROUND_LIVENESS_TIMEOUT_MS = 10_000;
+const FOREGROUND_LIVENESS_TIMEOUT_MS = 8_000;
 // A foreground window whose timer fires this much later than scheduled (wall clock) spanned
 // another suspension or a blocked JS thread, so its silence is no evidence either way.
 const SUSPENDED_WINDOW_SLACK_MS = 2_000;
@@ -2011,7 +2011,11 @@ export class DaemonClient {
     );
   }
 
-  verifyConnection(): void {
+  verifyConnection(options?: { mode?: "immediate" | "foreground" }): void {
+    if (options?.mode === "foreground") {
+      if (this.connectionState.status === "connected") this.verifyConnectionOnForeground();
+      return;
+    }
     const transport = this.transport;
     if (!transport || this.connectionVerification === transport) return;
     this.connectionVerification = transport;
@@ -2019,7 +2023,13 @@ export class DaemonClient {
     // may have suspended. A successful response also proves the session can serve RPCs.
     void this.ping({ timeoutMs: 3_000 })
       .catch((error: unknown) => {
-        if (this.transport !== transport || this.connectionState.status !== "connected") return;
+        if (
+          this.connectionVerification !== transport ||
+          this.transport !== transport ||
+          this.connectionState.status !== "connected"
+        ) {
+          return;
+        }
         this.disposeTransport(1001, "Connection verification failed");
         this.scheduleReconnect({
           reason: error instanceof Error ? error.message : String(error),
@@ -3399,6 +3409,8 @@ export class DaemonClient {
    * probe they joined does not fail them.
    */
   private verifyConnectionOnForeground(): void {
+    // Supersede any in-flight immediate probe (e.g. from a transient offline event).
+    this.connectionVerification = null;
     // A cycle already running keeps its deadline and its window count.
     if (this.pingProbe?.role === "foreground") return;
     if (this.pingProbe?.role === "heartbeat") {
