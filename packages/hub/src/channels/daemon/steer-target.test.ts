@@ -42,12 +42,20 @@ describe("the turn a Steer names", () => {
     }
   });
 
-  it("keeps the turn an earlier attempt may have delivered, whatever later attempts prove", async () => {
+  it("keeps the turn an earlier attempt may have delivered while later ones never reach the Host", async () => {
     const store = createMemorySteerTargets();
     await attempt(store, "turn-a", new Error("host_not_connected"));
     await attempt(store, "turn-b", new HostNotReachedError());
-    await attempt(store, "turn-b", refused());
     assert.equal(await attempt(store, "turn-b"), "turn-a");
+  });
+
+  it("forgets that turn once the Host refuses it: no attempt of the message was delivered", async () => {
+    // The Host answers an attempt it holds a receipt for as delivered or unconfirmed, never with
+    // a refusal. Kept, the dead turn was named and refused on every attempt, for good.
+    const store = createMemorySteerTargets();
+    await attempt(store, "turn-a", new Error("host_not_connected"));
+    assert.equal(await attempt(store, "turn-b", refused()), "turn-a");
+    assert.equal(await attempt(store, null), null);
   });
 
   it("sends nothing when the record changed after the turn was resolved", async () => {

@@ -867,10 +867,15 @@ async function isAgentInProject(
   }
 }
 
-/** Fail with `TurnStillRunningError`, sending nothing, while the agent runs a turn. */
+/**
+ * Fail with `TurnStillRunningError`, sending nothing, while the agent runs a
+ * turn. A snapshot that names an active turn counts as running whatever its
+ * status says: the Host refuses a Steer naming no turn while it holds one.
+ */
 async function requireIdle(socket: ChannelDaemonSocket, agentId: string): Promise<void> {
   const payload = asRecord(await socket.call("fetch_agent_request", { agentId }));
-  if (asRecord(payload?.["agent"])?.["status"] === "running") {
+  const agent = asRecord(payload?.["agent"]);
+  if (agent?.["status"] === "running" || asRecord(agent?.["activeTurn"]) !== undefined) {
     throw new TurnStillRunningError(agentId);
   }
 }

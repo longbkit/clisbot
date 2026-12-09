@@ -541,6 +541,9 @@ export interface ChannelPlaneDeps {
   /** How often turns the plane still counts as running are checked against
    * the Host; default `TURN_RECONCILE_MS` (`bindings/conversation-flow.ts`). */
   turnReconcileMs?: number | undefined;
+  /** The held-flush scheduler's clock and timers (`bindings/held-flush.ts`);
+   * absent = the wall clock and `setTimeout`. Tests drive the backoff with it. */
+  heldFlushTimers?: import("../bindings/held-flush.js").HeldFlushTimers | undefined;
 }
 
 /** The Slack native thread-id shape (`epoch.seconds` `ts`): the only strings
