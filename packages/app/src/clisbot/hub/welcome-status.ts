@@ -13,7 +13,7 @@ export type HubWelcomeCard =
   | { kind: "setupRequired" }
   | { kind: "status"; view: HubWelcomeStatusView };
 
-export type HubWelcomeAction = "account" | "refreshHosts" | "retrySynchronization";
+export type HubWelcomeAction = "account" | "refreshHosts" | "retryAccount" | "retrySynchronization";
 
 export interface HubWelcomeStatusView {
   tone: "muted" | "warning" | "error" | "success";
@@ -32,6 +32,8 @@ export interface HubWelcomeCardInput {
   loading: boolean;
   /** `hub.state.status`, or `null` while the account state is unknown. */
   status: string | null;
+  /** Error message when the Hub account state could not be loaded. */
+  error: string | null;
   items: readonly HubHostOnboardingItem[];
   hostsPending: boolean;
   hostsFailed: boolean;
@@ -43,7 +45,8 @@ export interface HubWelcomeCardInput {
 export function resolveHubWelcomeCard(input: HubWelcomeCardInput): HubWelcomeCard {
   // No account target yet: the universal app still offers the existing Hubs selector.
   if (!input.enabled) return { kind: "chooseHub" };
-  if (input.loading || input.status === null) return { kind: "hidden" };
+  if (input.loading) return { kind: "hidden" };
+  if (input.status === null) return { kind: "status", view: accountUnavailableView(input.error) };
   if (input.status === "signedOut") return { kind: "signedOut" };
   if (input.status === "instanceSetupRequired") return { kind: "setupRequired" };
   if (input.status !== "active") {
@@ -59,6 +62,17 @@ export function resolveHubWelcomeCard(input: HubWelcomeCardInput): HubWelcomeCar
     };
   }
   return { kind: "status", view: signedInHostView(input) };
+}
+
+function accountUnavailableView(error: string | null): HubWelcomeStatusView {
+  const detail = error?.trim();
+  return {
+    tone: "error",
+    badge: i18n.t("hub.account.welcome.badges.error"),
+    message: detail ? detail : i18n.t("hub.account.welcome.accountFailed"),
+    actions: ["retryAccount", "account"],
+    primaryAction: "retryAccount",
+  };
 }
 
 function accountStepMessage(status: string): string {

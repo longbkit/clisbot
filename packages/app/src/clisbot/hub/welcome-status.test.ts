@@ -26,6 +26,7 @@ function input(overrides: Partial<HubWelcomeCardInput> = {}): HubWelcomeCardInpu
     enabled: true,
     loading: false,
     status: "active",
+    error: null,
     items: [],
     hostsPending: false,
     hostsFailed: false,
@@ -38,11 +39,44 @@ function input(overrides: Partial<HubWelcomeCardInput> = {}): HubWelcomeCardInpu
 const failure = { label: "mac-b", message: "access ticket refused" };
 
 describe("Welcome Hub card", () => {
-  it.each([
-    ["the account state is still loading", { loading: true }],
-    ["the account state is unknown", { status: null }],
-  ] as const)("shows nothing while %s", (_case, overrides) => {
-    expect(resolveHubWelcomeCard(input(overrides)).kind).toBe("hidden");
+  it("shows nothing only while the account state is still loading", () => {
+    expect(resolveHubWelcomeCard(input({ loading: true, status: null })).kind).toBe("hidden");
+    expect(resolveHubWelcomeCard(input({ loading: true })).kind).toBe("hidden");
+  });
+
+  it("shows an actionable error card when the account state failed to load", () => {
+    expect(
+      resolveHubWelcomeCard(input({ status: null, error: "The Hub did not answer within 15 s" })),
+    ).toMatchObject({
+      kind: "status",
+      view: {
+        tone: "error",
+        badge: "Error",
+        message: "The Hub did not answer within 15 s",
+        actions: ["retryAccount", "account"],
+        primaryAction: "retryAccount",
+      },
+    });
+  });
+
+  it("uses a localized fallback when account state is missing without an error message", () => {
+    expect(resolveHubWelcomeCard(input({ status: null, error: null }))).toMatchObject({
+      kind: "status",
+      view: {
+        tone: "error",
+        badge: "Error",
+        message: "Clisbot could not reach this Hub. Check the connection and try again.",
+        actions: ["retryAccount", "account"],
+        primaryAction: "retryAccount",
+      },
+    });
+    expect(resolveHubWelcomeCard(input({ status: null, error: "   " }))).toMatchObject({
+      kind: "status",
+      view: {
+        tone: "error",
+        message: "Clisbot could not reach this Hub. Check the connection and try again.",
+      },
+    });
   });
 
   it("offers Hub selection when there is no configured or saved target", () => {

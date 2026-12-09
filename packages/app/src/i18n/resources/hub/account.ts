@@ -86,6 +86,7 @@ const en = {
       finishSigningIn: "Open Account to finish signing in.",
     },
     connectFailed: "Couldn't connect {{label}}: {{message}}",
+    accountFailed: "Clisbot could not reach this Hub. Check the connection and try again.",
     hostsFailed: "Clisbot could not load the Hosts your organization shares.",
     loadingHosts: "Loading the Hosts your organization shares…",
     noHostCanAdd:
@@ -357,6 +358,7 @@ const ar: Translation<HubAccountCopy> = {
       finishSigningIn: "افتح الحساب لإكمال تسجيل الدخول.",
     },
     connectFailed: "تعذّر توصيل {{label}}: {{message}}",
+    accountFailed: "تعذّر على Clisbot الوصول إلى هذا Hub. تحقّق من الاتصال وأعد المحاولة.",
     hostsFailed: "تعذّر على Clisbot تحميل المضيفين الذين تشاركهم مؤسستك.",
     loadingHosts: "جارٍ تحميل المضيفين الذين تشاركهم مؤسستك…",
     noHostCanAdd:
@@ -628,6 +630,8 @@ const es: Translation<HubAccountCopy> = {
       finishSigningIn: "Abre Cuenta para terminar de iniciar sesión.",
     },
     connectFailed: "No se pudo conectar {{label}}: {{message}}",
+    accountFailed:
+      "Clisbot no pudo comunicarse con este Hub. Revisa la conexión y vuelve a intentarlo.",
     hostsFailed: "Clisbot no pudo cargar los Hosts que comparte tu organización.",
     loadingHosts: "Cargando los Hosts que comparte tu organización…",
     noHostCanAdd:
@@ -905,6 +909,7 @@ const fr: Translation<HubAccountCopy> = {
       finishSigningIn: "Ouvrez Compte pour terminer la connexion.",
     },
     connectFailed: "Impossible de connecter {{label}} : {{message}}",
+    accountFailed: "Clisbot n’a pas pu joindre ce Hub. Vérifiez la connexion et réessayez.",
     hostsFailed: "Clisbot n’a pas pu charger les Hôtes partagés par votre organisation.",
     loadingHosts: "Chargement des Hôtes partagés par votre organisation…",
     noHostCanAdd:
@@ -1180,6 +1185,8 @@ const ja: Translation<HubAccountCopy> = {
       finishSigningIn: "アカウントを開いてサインインを完了してください。",
     },
     connectFailed: "{{label}} に接続できませんでした: {{message}}",
+    accountFailed:
+      "Clisbot はこの Hub に接続できませんでした。接続を確認して、もう一度お試しください。",
     hostsFailed: "組織が共有しているホストを Clisbot で読み込めませんでした。",
     loadingHosts: "組織が共有しているホストを読み込んでいます…",
     noHostCanAdd:
@@ -1452,6 +1459,7 @@ const ko: Translation<HubAccountCopy> = {
       finishSigningIn: "계정을 열어 로그인을 완료하세요.",
     },
     connectFailed: "{{label}}에 연결하지 못했습니다: {{message}}",
+    accountFailed: "Clisbot이 이 Hub에 연결할 수 없습니다. 연결을 확인하고 다시 시도하세요.",
     hostsFailed: "Clisbot이 조직에서 공유한 호스트를 불러오지 못했습니다.",
     loadingHosts: "조직에서 공유한 호스트를 불러오는 중…",
     noHostCanAdd:
@@ -1721,6 +1729,8 @@ const ptBR: Translation<HubAccountCopy> = {
       finishSigningIn: "Abra Conta para concluir o login.",
     },
     connectFailed: "Não foi possível conectar {{label}}: {{message}}",
+    accountFailed:
+      "O Clisbot não conseguiu alcançar este Hub. Verifique a conexão e tente novamente.",
     hostsFailed: "O Clisbot não conseguiu carregar os Hosts que sua organização compartilha.",
     loadingHosts: "Carregando os Hosts que sua organização compartilha…",
     noHostCanAdd:
@@ -1995,6 +2005,8 @@ const ru: Translation<HubAccountCopy> = {
       finishSigningIn: "Откройте «Аккаунт», чтобы завершить вход.",
     },
     connectFailed: "Не удалось подключить {{label}}: {{message}}",
+    accountFailed:
+      "Clisbot не удалось подключиться к этому Hub. Проверьте подключение и повторите попытку.",
     hostsFailed: "Clisbot не удалось загрузить хосты, которыми делится ваша организация.",
     loadingHosts: "Загрузка хостов, которыми делится ваша организация…",
     noHostCanAdd:
@@ -2269,6 +2281,7 @@ const vi: Translation<HubAccountCopy> = {
       finishSigningIn: "Mở Tài khoản để hoàn tất đăng nhập.",
     },
     connectFailed: "Không thể kết nối {{label}}: {{message}}",
+    accountFailed: "Clisbot không thể kết nối tới Hub này. Hãy kiểm tra kết nối và thử lại.",
     hostsFailed: "Clisbot không thể tải các Host mà tổ chức của bạn chia sẻ.",
     loadingHosts: "Đang tải các Host mà tổ chức của bạn chia sẻ…",
     noHostCanAdd:
@@ -2533,6 +2546,7 @@ const zhCN: Translation<HubAccountCopy> = {
       finishSigningIn: "打开账号以完成登录。",
     },
     connectFailed: "无法连接 {{label}}：{{message}}",
+    accountFailed: "Clisbot 无法连接到此 Hub。请检查连接后重试。",
     hostsFailed: "Clisbot 无法加载组织共享的主机。",
     loadingHosts: "正在加载组织共享的主机…",
     noHostCanAdd:

@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import React, { type ReactNode } from "react";
-import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   hubHostSynchronizationKey,
@@ -62,12 +62,14 @@ vi.mock("@/components/ui/button", () => ({
     onPress,
     children,
     disabled,
+    loading,
   }: {
     onPress(): void;
     children: ReactNode;
     disabled?: boolean;
+    loading?: boolean;
   }) => (
-    <button type="button" onClick={onPress} disabled={disabled}>
+    <button type="button" onClick={onPress} disabled={disabled || loading}>
       {children}
     </button>
   ),
@@ -110,6 +112,7 @@ function hubWith(overrides: Record<string, unknown>) {
     error: null,
     signIn: vi.fn(async () => {}),
     signInWithGoogle: vi.fn(async () => {}),
+    refresh: vi.fn(async () => {}),
     api: () => ({ get: vi.fn() }),
     ...overrides,
   };
@@ -269,5 +272,64 @@ describe("Hub sign-in on Welcome", () => {
     env.daemonsFailed = true;
     render(<HubWelcomeSignIn />);
     expect(env.replace).toHaveBeenCalledWith(accountRoute);
+  });
+
+  it("stays hidden while loading, surfaces an error card on load failure, and recovers on retry", async () => {
+    let finishRefresh!: () => void;
+    const refresh = vi.fn(
+      () =>
+        new Promise<void>((resolve) => {
+          finishRefresh = resolve;
+        }),
+    );
+    env.hub = hubWith({ loading: true, state: null, error: null, refresh });
+    const ui = render(<HubWelcomeSignIn />);
+    expect(screen.queryByText("Clisbot Hub")).toBeNull();
+
+    env.hub = hubWith({
+      loading: false,
+      state: null,
+      error: "Hub request failed (503).",
+      refresh,
+    });
+    ui.rerender(<HubWelcomeSignIn />);
+
+    expect(screen.getByText("Clisbot Hub")).toBeTruthy();
+    expect(screen.getByText("Error")).toBeTruthy();
+    // Error is shown once inside the status view, not duplicated as a separate Alert.
+    expect(screen.getAllByText("Hub request failed (503).")).toHaveLength(1);
+    expect(screen.queryByText("+ Add another Hub")).toBeNull();
+
+    fireEvent.click(screen.getByRole("button", { name: "Account" }));
+    expect(env.push).toHaveBeenCalledWith(accountRoute);
+
+    const retryButton = screen.getByRole("button", { name: "Retry" }) as HTMLButtonElement;
+    fireEvent.click(retryButton);
+    expect(refresh).toHaveBeenCalledTimes(1);
+    expect(retryButton.disabled).toBe(true);
+
+    await act(async () => {
+      finishRefresh();
+      await Promise.resolve();
+    });
+    env.hub = hubWith({ loading: false, error: null, refresh });
+    ui.rerender(<HubWelcomeSignIn />);
+
+    expect(screen.queryByText("Hub request failed (503).")).toBeNull();
+    expect(screen.getByText("Continue with Google")).toBeTruthy();
+  });
+
+  it("shows a localized fallback when account state is missing without an error detail", async () => {
+    const refresh = vi.fn(async () => {});
+    env.hub = hubWith({ loading: false, state: null, error: null, refresh });
+    render(<HubWelcomeSignIn />);
+    expect(
+      screen.getByText("Clisbot could not reach this Hub. Check the connection and try again."),
+    ).toBeTruthy();
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "Retry" }));
+      await Promise.resolve();
+    });
+    expect(refresh).toHaveBeenCalledTimes(1);
   });
 });
