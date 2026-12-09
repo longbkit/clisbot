@@ -82,7 +82,7 @@ describe("DesktopHubClient", () => {
         return Response.json({
           access_token: "access-one",
           refresh_token: "refresh-one",
-          expires_in: 300,
+          expires_in: 3600,
           token_type: "Bearer",
         });
       }
@@ -146,7 +146,7 @@ describe("DesktopHubClient", () => {
         Response.json({
           access_token: "access-one",
           refresh_token: "refresh-one",
-          expires_in: 300,
+          expires_in: 3600,
           token_type: "Bearer",
         }),
       openExternal: async (value) => {
@@ -177,7 +177,7 @@ describe("DesktopHubClient", () => {
         Response.json({
           access_token: "initial-access",
           refresh_token: "refresh-one",
-          expires_in: 300,
+          expires_in: 3600,
           token_type: "Bearer",
         }),
       openExternal: async (value) => {
@@ -205,7 +205,7 @@ describe("DesktopHubClient", () => {
           return Response.json({
             access_token: "rotated-access",
             refresh_token: "refresh-two",
-            expires_in: 300,
+            expires_in: 3600,
             token_type: "Bearer",
           });
         }
@@ -350,7 +350,7 @@ describe("DesktopHubClient refresh failures", () => {
         Response.json({
           access_token: "initial-access",
           refresh_token: "refresh-one",
-          expires_in: 300,
+          expires_in: 3600,
           token_type: "Bearer",
         }),
       openExternal: async (value) => {
@@ -428,7 +428,7 @@ describe("DesktopHubClient refresh failures", () => {
         return Response.json({
           access_token: "next-access",
           refresh_token: "refresh-two",
-          expires_in: 300,
+          expires_in: 3600,
           token_type: "Bearer",
         });
       }
@@ -470,5 +470,40 @@ describe("DesktopHubClient refresh failures", () => {
     await rejected.request(REQUEST);
     expect(await storedOrigins(userDataPath)).toEqual([]);
     expect(warn).toHaveBeenCalledWith(expect.stringContaining("rejected the refresh token"));
+  });
+
+  it("reuses an hourly access token without refreshing until within the 30-second expiry margin", async () => {
+    const userDataPath = await signedInRoot();
+    vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
+    vi.setSystemTime(new Date("2026-12-09T00:00:00Z"));
+    let tokenExchanges = 0;
+    const client = restartedClient(userDataPath, async (input, init) => {
+      if (new URL(input).pathname === "/api/auth/oauth2/token") {
+        tokenExchanges += 1;
+        return Response.json({
+          access_token: `access-${tokenExchanges}`,
+          refresh_token: `refresh-${tokenExchanges + 1}`,
+          expires_in: 3600,
+          token_type: "Bearer",
+        });
+      }
+      return Response.json({ authorization: new Headers(init?.headers).get("authorization") });
+    });
+
+    const first = await client.request(REQUEST);
+    expect(JSON.parse(first.body)).toEqual({ authorization: "Bearer access-1" });
+    expect(tokenExchanges).toBe(1);
+
+    // 59 minutes later (well past the previous 5-minute TTL), the cached token is still reused.
+    vi.setSystemTime(Date.now() + 59 * 60_000);
+    const second = await client.request(REQUEST);
+    expect(JSON.parse(second.body)).toEqual({ authorization: "Bearer access-1" });
+    expect(tokenExchanges).toBe(1);
+
+    // Within 30 seconds of expiry, the client proactively refreshes.
+    vi.setSystemTime(Date.now() + 31_000);
+    const third = await client.request(REQUEST);
+    expect(JSON.parse(third.body)).toEqual({ authorization: "Bearer access-2" });
+    expect(tokenExchanges).toBe(2);
   });
 });

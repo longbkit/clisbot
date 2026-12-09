@@ -313,7 +313,7 @@ export function createAuthServer(options: AuthServerOptions): AuthServer {
         validAudiences: [oauthOrigin],
         cachedTrustedClients: new Set([CLISBOT_CLIENT_ID]),
         grantTypes: ["authorization_code", "refresh_token"],
-        accessTokenExpiresIn: 300,
+        accessTokenExpiresIn: 3600,
         allowDynamicClientRegistration: false,
         allowUnauthenticatedClientRegistration: false,
         postLogin: {

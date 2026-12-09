@@ -1209,8 +1209,11 @@ export class HostRuntimeController {
   retryAfterNetworkChange(): void {
     this.resetInactiveOnlineProbeBackoff();
     if (this.usesSessionAdmission() || !this.activeClient) {
-      if (this.snapshot.connectionStatus === "online") this.activeClient?.verifyConnection();
-      else void this.runProbeCycleNow();
+      if (this.snapshot.connectionStatus === "online") {
+        this.activeClient?.verifyConnection({ mode: "foreground" });
+      } else {
+        void this.runProbeCycleNow();
+      }
       return;
     }
     // A self-retrying client verifies a live socket and reconnects a dropped one at once.

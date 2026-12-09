@@ -69,9 +69,11 @@ describe("account and organization boundary", () => {
     const organizationId = await alice.createOrganization("Acme");
 
     const credential = await alice.authorizeHub();
+    assert.equal(credential.expiresIn, 3600);
     assert.equal((await alice.bearerState(credential.accessToken)).status, "active");
 
     const rotated = await alice.refreshHubCredential(credential.refreshToken);
+    assert.equal(rotated.expiresIn, 3600);
     assert.ok(rotated.refreshToken.length > 0);
     assert.notEqual(rotated.refreshToken, credential.refreshToken);
     assert.equal(await alice.refreshHubCredentialStatus(credential.refreshToken), 400);
@@ -777,7 +779,7 @@ class AccountBrowser {
     ).status;
   }
 
-  async authorizeHub(): Promise<{ accessToken: string; refreshToken: string }> {
+  async authorizeHub(): Promise<{ accessToken: string; refreshToken: string; expiresIn: number }> {
     const verifier = randomBytes(48).toString("base64url");
     const challenge = createHash("sha256").update(verifier).digest("base64url");
     const redirectUri = "http://127.0.0.1:49152/hub-auth/callback";
@@ -813,6 +815,7 @@ class AccountBrowser {
   async refreshHubCredential(refreshToken: string): Promise<{
     accessToken: string;
     refreshToken: string;
+    expiresIn: number;
   }> {
     return this.exchangeHubCredential({
       grant_type: "refresh_token",
@@ -1044,13 +1047,21 @@ class AccountBrowser {
 
   private async exchangeHubCredential(
     body: Record<string, string>,
-  ): Promise<{ accessToken: string; refreshToken: string }> {
+  ): Promise<{ accessToken: string; refreshToken: string; expiresIn: number }> {
     const response = await this.tokenRequest(body);
     assert.equal(response.status, 200, await response.clone().text());
     const credential = z
-      .object({ access_token: z.string().min(1), refresh_token: z.string().min(1) })
+      .object({
+        access_token: z.string().min(1),
+        refresh_token: z.string().min(1),
+        expires_in: z.number().positive(),
+      })
       .parse(await response.json());
-    return { accessToken: credential.access_token, refreshToken: credential.refresh_token };
+    return {
+      accessToken: credential.access_token,
+      refreshToken: credential.refresh_token,
+      expiresIn: credential.expires_in,
+    };
   }
 
   private tokenRequest(body: Record<string, string>): Promise<Response> {
