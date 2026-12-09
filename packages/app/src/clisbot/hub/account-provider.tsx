@@ -17,6 +17,11 @@ import { useFetchQuery } from "@/data/query";
 import { i18n } from "@/i18n/i18next";
 import { getColdStartConnectTimeline } from "@/runtime/cold-start-connect";
 import { HubApiClient } from "./api-client";
+import {
+  accountErrorMessage,
+  hubAccountRetryDelay,
+  shouldRetryHubAccountQuery,
+} from "./account-query-retry";
 import type { HubConfiguration } from "./config";
 import { type HubAccountScopeConfiguration, useHubAccountScopes } from "./account-scopes";
 import {
@@ -257,11 +262,14 @@ function EnabledHubAccountController({
     () => ["clisbot", "hub", configuration.origin, "account", invitationId] as const,
     [configuration.origin, invitationId],
   );
+  const accountRetry =
+    queryClient.getDefaultOptions().queries?.retry === false ? false : shouldRetryHubAccountQuery;
   const account = useFetchQuery({
     queryKey: accountQueryKey,
     queryFn: () => readAccountState(transport, invitationId),
     dataShape: "value",
-    retry: false,
+    retry: accountRetry,
+    retryDelay: hubAccountRetryDelay,
     staleTimeMs: 15_000,
   });
   const connection = useFetchQuery({
@@ -269,7 +277,8 @@ function EnabledHubAccountController({
     queryFn: () => readHubDeviceCapabilities(transport),
     enabled: Boolean(configuration.deviceProfile),
     dataShape: "value",
-    retry: false,
+    retry: accountRetry,
+    retryDelay: hubAccountRetryDelay,
     staleTimeMs: 15_000,
   });
   /** Reads the account again; true when the Hub answered, so the state is current. */
@@ -281,6 +290,7 @@ function EnabledHubAccountController({
     return !result.isError;
   }, [account, configuration.deviceProfile, connection]);
   const refresh = useCallback(async () => {
+    setMutationError(null);
     await refetchAccount();
   }, [refetchAccount]);
   /**
@@ -666,11 +676,6 @@ function EnabledHubAccountController({
   }, [configuration.origin, publish, value]);
   useLayoutEffect(() => () => publish(configuration.origin, null), [configuration.origin, publish]);
   return null;
-}
-
-function accountErrorMessage(error: unknown, isError: boolean): string | null {
-  if (error instanceof Error) return error.message;
-  return isError ? i18n.t("hub.account.errors.unavailable") : null;
 }
 
 export function useHubAccount(): HubAccountContextValue {

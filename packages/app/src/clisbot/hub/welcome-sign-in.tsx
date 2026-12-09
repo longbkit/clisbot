@@ -56,6 +56,7 @@ export function HubWelcomeSignIn() {
     enabled: hub.enabled,
     loading: hub.loading,
     status: hub.state?.status ?? null,
+    error: hub.error,
     items,
     hostsPending: daemons.isPending,
     hostsFailed: daemons.isError,
@@ -63,6 +64,7 @@ export function HubWelcomeSignIn() {
     synchronizationFailure: failure,
   });
   if (card.kind === "hidden") return null;
+  const showingAccountError = card.kind === "status" && hub.state === null;
   return (
     <View style={styles.section}>
       <HubWelcomeSectionLabel />
@@ -81,10 +83,10 @@ export function HubWelcomeSignIn() {
             onAttempt={setAttempted}
           />
         )}
-        {hub.error ? <Alert variant="error" title={hub.error} /> : null}
+        {hub.error && !showingAccountError ? <Alert variant="error" title={hub.error} /> : null}
       </View>
       {/* "Another" only reads right once this app already holds a Hub account. */}
-      {card.kind === "status" ? <AddAnotherHubRow /> : null}
+      {card.kind === "status" && !showingAccountError ? <AddAnotherHubRow /> : null}
     </View>
   );
 }
@@ -129,15 +131,22 @@ function HubWelcomeStatus({
   failureRetry: { retry(): void } | null;
 }) {
   const router = useRouter();
+  const [retryingAccount, setRetryingAccount] = useState(false);
   const signedIn = hub.signedIn;
   const identity = signedIn ? withEmail(signedIn.organization.name, signedIn.account.email) : null;
   const run = useCallback(
     (action: HubWelcomeAction) => {
       if (action === "account") router.push(buildHubSettingsRoute("account"));
       if (action === "refreshHosts") void daemons.refetch();
+      if (action === "retryAccount") {
+        setRetryingAccount(true);
+        void Promise.resolve(hub.refresh())
+          .catch(() => undefined)
+          .finally(() => setRetryingAccount(false));
+      }
       if (action === "retrySynchronization") failureRetry?.retry();
     },
-    [daemons, failureRetry, router],
+    [daemons, failureRetry, hub, router],
   );
   return (
     <>
@@ -152,7 +161,10 @@ function HubWelcomeStatus({
               key={action}
               action={action}
               primary={action === view.primaryAction}
-              loading={action === "refreshHosts" && daemons.isFetching}
+              loading={
+                (action === "refreshHosts" && daemons.isFetching) ||
+                (action === "retryAccount" && retryingAccount)
+              }
               onRun={run}
             />
           ))}

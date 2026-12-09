@@ -4,7 +4,16 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, cleanup, renderHook, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { HubAccountProvider, useHubAccount } from "./account-provider";
+import {
+  accountErrorMessage,
+  hubAccountRetryDelay,
+  isHubTimeoutError,
+  shouldRetryHubAccountQuery,
+} from "./account-query-retry";
+import { ZodError } from "zod";
 import { HubAccountRequestError } from "@/device-access/hub-account-error";
+import { HubDeviceCapabilityError } from "@/device-access/hub-capabilities";
+import { HubUnreachableError } from "./transport/request-deadline";
 import { hubClientAuthorizationContinuation } from "./account-entry-route";
 import { HubSignInReplacedError, HubSignInStartError } from "./transport/auth-session";
 import { useReaderMemory } from "./reader-memory";
@@ -518,5 +527,148 @@ describe("a cold start with a stored sign-in", () => {
     await waitFor(() => expect(result.current.state?.status).toBe("signedOut"));
     expect(testState.recoverSignIn).toHaveBeenCalledTimes(1);
     expect(testState.request).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("account query bounded transient retry", () => {
+  function renderFreshAccount(client = new QueryClient()) {
+    const wrapper = ({ children }: { children: ReactNode }) => (
+      <QueryClientProvider client={client}>
+        <HubAccountProvider>{children}</HubAccountProvider>
+      </QueryClientProvider>
+    );
+    return renderHook(() => useHubAccount(), { wrapper });
+  }
+
+  beforeEach(() => {
+    testState.url = "";
+    testState.recoverSignIn.mockResolvedValue(false);
+  });
+
+  it("retries fast transient failures up to 2 times and skips timeouts, 4xx, and schema errors", () => {
+    expect(shouldRetryHubAccountQuery(0, new HubUnreachableError("offline"))).toBe(true);
+    expect(shouldRetryHubAccountQuery(1, new HubAccountRequestError("request_failed", 503))).toBe(
+      true,
+    );
+    expect(shouldRetryHubAccountQuery(1, new HubAccountRequestError("rate_limited", 429))).toBe(
+      true,
+    );
+    expect(shouldRetryHubAccountQuery(1, new HubDeviceCapabilityError(502))).toBe(true);
+    expect(shouldRetryHubAccountQuery(2, new HubUnreachableError("offline"))).toBe(false);
+
+    const deadlineTimeout = new HubUnreachableError("The Hub did not answer within 15 s", {
+      timedOut: true,
+    });
+    const timeoutError = new DOMException("Timed out", "TimeoutError");
+    const abortError = new DOMException("Aborted", "AbortError");
+    const deviceTimeout = Object.assign(new Error("Relay request timed out"), {
+      name: "HubDeviceTransportError",
+    });
+    const deviceReset = Object.assign(new Error("Socket reset"), {
+      name: "HubDeviceTransportError",
+    });
+    expect(isHubTimeoutError(deadlineTimeout)).toBe(true);
+    expect(isHubTimeoutError(timeoutError)).toBe(true);
+    expect(isHubTimeoutError(abortError)).toBe(true);
+    expect(isHubTimeoutError(deviceTimeout)).toBe(true);
+    expect(isHubTimeoutError(deviceReset)).toBe(false);
+    expect(shouldRetryHubAccountQuery(0, deadlineTimeout)).toBe(false);
+    expect(shouldRetryHubAccountQuery(0, timeoutError)).toBe(false);
+    expect(shouldRetryHubAccountQuery(0, abortError)).toBe(false);
+    expect(shouldRetryHubAccountQuery(0, deviceTimeout)).toBe(false);
+    expect(shouldRetryHubAccountQuery(0, deviceReset)).toBe(true);
+
+    expect(shouldRetryHubAccountQuery(0, new HubAccountRequestError("timeout", 408))).toBe(false);
+    expect(shouldRetryHubAccountQuery(0, new HubAccountRequestError("unauthorized", 401))).toBe(
+      false,
+    );
+    expect(shouldRetryHubAccountQuery(0, new HubAccountRequestError("forbidden", 403))).toBe(false);
+    expect(shouldRetryHubAccountQuery(0, new HubAccountRequestError("not_found", 404))).toBe(false);
+    expect(shouldRetryHubAccountQuery(0, new HubDeviceCapabilityError(403))).toBe(false);
+    expect(shouldRetryHubAccountQuery(0, new ZodError([]))).toBe(false);
+    expect(hubAccountRetryDelay(0)).toBe(250);
+    expect(hubAccountRetryDelay(1)).toBe(500);
+    expect(accountErrorMessage(new Error("   "), true)).toBe("Hub is unavailable.");
+  });
+
+  it("recovers automatically from a fast transient initial failure without surfacing an error", async () => {
+    let attempts = 0;
+    testState.request.mockImplementation(async () => {
+      attempts += 1;
+      if (attempts === 1) throw new HubUnreachableError("Network request failed");
+      return Response.json({ status: "signedOut", registration: "invite_only" });
+    });
+    const { result } = renderFreshAccount();
+    expect(result.current.loading).toBe(true);
+    await waitFor(() => expect(result.current.state?.status).toBe("signedOut"));
+    expect(attempts).toBe(2);
+    expect(result.current.loading).toBe(false);
+    expect(result.current.error).toBeNull();
+  });
+
+  it("stops after 2 retries on persistent transient failures and recovers on manual refresh", async () => {
+    let fail = true;
+    testState.request.mockImplementation(async () =>
+      fail
+        ? Response.json({ error: "unavailable" }, { status: 503 })
+        : Response.json({ status: "signedOut", registration: "invite_only" }),
+    );
+    const { result } = renderFreshAccount();
+    await waitFor(() => expect(result.current.loading).toBe(false), { timeout: 2_000 });
+    expect(testState.request).toHaveBeenCalledTimes(3);
+    expect(result.current.state).toBeNull();
+    expect(result.current.error).toContain("503");
+
+    fail = false;
+    await act(() => result.current.refresh());
+    await waitFor(() => expect(result.current.state?.status).toBe("signedOut"));
+    expect(result.current.error).toBeNull();
+  });
+
+  it("does not retry timeout errors", async () => {
+    testState.request.mockRejectedValue(
+      new HubUnreachableError("The Hub did not answer within 15 s", { timedOut: true }),
+    );
+    const { result } = renderFreshAccount();
+    await waitFor(() => expect(result.current.loading).toBe(false));
+    expect(testState.request).toHaveBeenCalledTimes(1);
+    expect(result.current.state).toBeNull();
+    expect(result.current.error).toBe("The Hub did not answer within 15 s");
+  });
+
+  it("does not retry definitive 4xx account errors", async () => {
+    testState.request.mockImplementation(async () =>
+      Response.json({ error: "unauthorized" }, { status: 401 }),
+    );
+    const { result } = renderFreshAccount();
+    await waitFor(() => expect(result.current.loading).toBe(false));
+    expect(testState.request).toHaveBeenCalledTimes(1);
+    expect(result.current.state).toBeNull();
+    expect(result.current.error).toContain("401");
+  });
+
+  it("respects QueryClient defaultOptions.queries.retry === false", async () => {
+    testState.request.mockImplementation(async () =>
+      Response.json({ error: "unavailable" }, { status: 503 }),
+    );
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const { result } = renderFreshAccount(client);
+    await waitFor(() => expect(result.current.loading).toBe(false));
+    expect(testState.request).toHaveBeenCalledTimes(1);
+    expect(result.current.error).toContain("503");
+  });
+
+  it("clears a stale mutation error on manual refresh", async () => {
+    testState.request.mockImplementation(async () =>
+      Response.json({ status: "signedOut", registration: "invite_only" }),
+    );
+    testState.signIn.mockRejectedValueOnce(new Error("wrong password"));
+    const { result } = renderFreshAccount();
+    await waitFor(() => expect(result.current.state?.status).toBe("signedOut"));
+    await act(() => result.current.signIn().catch(ignoreFailure));
+    expect(result.current.error).toBe("wrong password");
+
+    await act(() => result.current.refresh());
+    expect(result.current.error).toBeNull();
   });
 });

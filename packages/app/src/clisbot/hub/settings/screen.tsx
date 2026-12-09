@@ -292,6 +292,10 @@ function HubAccountSettingsForm({
     );
   }
 
+  if (state === null) {
+    return <AccountStateUnavailable error={hub.error} pending={pending} retry={retryAccount} />;
+  }
+
   const inlineAuthentication = hub.signInKind === "password";
   if (!inlineAuthentication) {
     return <BrowserHubAuthentication hub={hub} state={state} pending={pending} run={run} />;
