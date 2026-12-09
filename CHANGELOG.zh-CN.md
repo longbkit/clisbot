@@ -1,6 +1,6 @@
 # Changelog
 
-## 2.2.6-beta.1 - 2026-11-28
+## 2.2.6 - 2026-12-09
 
 - **在对话中切换服务商。** 将 Bot 或 Work 对话切换到另一服务商，并在切换前确认新会话的权限。
 - **后台任务。** 在聊天中查看和停止受支持智能体的后台任务和心跳。 ([#6220](https://github.com/getpaseo/paseo/pull/6220) by [@fxlelouarn](https://github.com/fxlelouarn)) ([#10097](https://github.com/getpaseo/paseo/pull/10097))
@@ -9,22 +9,28 @@
 
 ### 新增
 
-- 通过应用内插件库浏览和管理插件。 ([#9752](https://github.com/getpaseo/paseo/pull/9752))
-- 在已有的 Git 工作树中启动工作区。 ([#10190](https://github.com/getpaseo/paseo/pull/10190))
+- 通过应用内插件库浏览和管理插件 ([#9752](https://github.com/getpaseo/paseo/pull/9752))
+- 在已有的 Git 工作树中启动工作区 ([#10190](https://github.com/getpaseo/paseo/pull/10190))
 
 ### 变更
 
-- 选择聊天中工具调用的显示方式，包括仅显示最近一次调用的摘要。
-- 新 Host 默认关闭浏览器工具。已保存的 Host 和项目设置继续生效。
+- 选择聊天中工具调用的显示方式，包括仅显示最近一次调用的摘要
+- 新 Host 默认关闭浏览器工具，已保存的 Host 和项目设置继续生效
+- 合并每个客户端短时间内的 Git 工作区监听更新，降低多仓库 Host 的守护进程 CPU 峰值 ([#90](https://github.com/longbkit/clisbot/pull/90) by [@longbkit](https://github.com/longbkit))
 
 ### 修复
 
-- 从聊天菜单直接开启新的 Bot 会话，或输入 `/new` 后按 Enter。Tab 可补全命令并保留草稿。
-- 分叉长对话时使用节选，并标明省略的历史；空间足够时保留长消息的开头和结尾。
-- 在回合之间保留选定的 Claude 模型，并在 Claude 报告回退时显示提示。
-- 选中多个 Host 并开启显示 Host 时，在 Work 会话行上显示 Host 名称。
-- 当 Host 无法在当前回合接收追加指令时，频道后续消息会进入队列。 ([#79](https://github.com/longbkit/clisbot/pull/79) by [@longbkit](https://github.com/longbkit))
-- Hub 处理频道消息时，会在数据库发生临时超时后重试。 ([#82](https://github.com/longbkit/clisbot/pull/82) by [@longbkit](https://github.com/longbkit))
+- 修复旧版 Hub 发送未知的旧版服务商选项导致创建智能体失败的问题 ([#89](https://github.com/longbkit/clisbot/pull/89) by [@longbkit](https://github.com/longbkit))
+- 延长 WebSocket 租约、前台存活检查与 OAuth 访问令牌有效期，减少浏览器后台标签页、VPN 恢复及桌面端令牌刷新时的异常断开 ([#92](https://github.com/longbkit/clisbot/pull/92) by [@longbkit](https://github.com/longbkit))
+- 修复 Hub 无法访问时欢迎卡片消失为空白的问题，并为临时账户加载失败添加有限次数重试 ([#91](https://github.com/longbkit/clisbot/pull/91) by [@longbkit](https://github.com/longbkit))
+- 修复 Host 轮换凭据时 Claude 用量卡片重复及跨守护进程触发限流循环的问题 ([#88](https://github.com/longbkit/clisbot/pull/88) by [@longbkit](https://github.com/longbkit))
+- 修复频道入站附件直接传递 Hub 路径而非传输文件到智能体所在 Host 的问题 ([#80](https://github.com/longbkit/clisbot/pull/80) by [@longbkit](https://github.com/longbkit))
+- 当 Host 无法在当前回合接收追加指令时，将频道后续消息排入队列，并在智能体空闲时投递且在重复拒绝时退避 ([#79](https://github.com/longbkit/clisbot/pull/79), [#86](https://github.com/longbkit/clisbot/pull/86), [#87](https://github.com/longbkit/clisbot/pull/87) by [@longbkit](https://github.com/longbkit))
+- Hub 处理频道消息时在数据库发生临时超时后重试，并分批清理入站队列 ([#82](https://github.com/longbkit/clisbot/pull/82) by [@longbkit](https://github.com/longbkit))
+- 从聊天菜单直接开启新的 Bot 会话，或输入 `/new` 后按 Enter
+- 分叉长对话时使用节选并标明省略的历史，空间足够时保留长消息的开头和结尾
+- 在回合之间保留选定的 Claude 模型，并在 Claude 报告回退时显示提示
+- 选中多个 Host 并开启显示 Host 时，在 Work 会话行上显示 Host 名称
 
 ## 0.17.4 - 2026-11-23
 

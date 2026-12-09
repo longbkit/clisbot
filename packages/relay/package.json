@@ -1,6 +1,6 @@
 {
   "name": "@clisbot/relay",
-  "version": "2.2.6-beta.1",
+  "version": "2.2.6",
   "description": "Clisbot relay for bridging daemon and client connections",
   "license": "Apache-2.0",
   "files": [
