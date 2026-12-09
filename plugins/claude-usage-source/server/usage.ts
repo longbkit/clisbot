@@ -1,4 +1,13 @@
 import { discoverOmp, piAuthPath, readHarness, type StoreLookup } from "./stores.js";
+import { formatWait } from "./http.js";
+import {
+  cachedTokenIdentity,
+  identifyToken,
+  readClaudeConfigIdentity,
+  type ClaudeIdentity,
+} from "./identity.js";
+import { claudeUsageCacheDirectory, SharedCache } from "./shared-cache.js";
+import { lastReading, readUsage } from "./usage-reading.js";
 import type { UsageInput } from "../shared/input.js";
 import { execFile } from "node:child_process";
 import { existsSync, promises as fs } from "node:fs";
@@ -22,7 +31,6 @@ const ApiNumberSchema = z.coerce.number().finite();
 
 const execFileAsync = promisify(execFile);
 const CLAUDE_KEYCHAIN_TIMEOUT_MS = 2_000;
-const CLAUDE_OAUTH_BETA = "oauth-2025-04-20";
 const CLAUDE_KEYCHAIN_SERVICE = "Claude Code-credentials";
 
 const ClaudeCredentialsSchema = z.object({
@@ -386,41 +394,55 @@ export async function discover(
       input.route.store
     ];
     const provider = input.route.store === "keychain" ? "claude" : input.route.store;
-    const providerId = provider;
-    const fallback = {
-      key: hashAccountKey(JSON.stringify(input.route)),
-      harness,
-      providerId,
-      provider,
-      input,
-    };
-    if (credentials.expires !== undefined && credentials.expires <= (lookup.now ?? Date.now)()) {
-      accounts.push(fallback);
-      continue;
-    }
-    try {
-      const profile = await readProfile(
-        credentials.oauth.accessToken,
-        fetchApi,
-        lookup.now ?? Date.now,
-      );
-      accounts.push(
-        "status" in profile
-          ? fallback
-          : {
-              ...profile,
-              harness,
-              providerId,
-              provider,
-              input: { ...input, accountKey: profile.key },
-            },
-      );
-    } catch {
-      // Keep the login visible; fetching usage reports the vendor failure.
-      accounts.push(fallback);
-    }
+    const login = { harness, providerId: provider, provider };
+    const identity = await identifyLogin(input, credentials, lookup, fetchApi);
+    if (identity === "unidentified") continue;
+    accounts.push(
+      identity === "unusable"
+        ? // Expired or rejected: fetching reports the problem and never returns numbers.
+          { key: hashAccountKey(JSON.stringify(input.route)), ...login, input }
+        : { ...identity, ...login, input: { ...input, accountKey: identity.key } },
+    );
   }
   return accounts;
+}
+
+/**
+ * The account a login belongs to. One login must always produce the same card key, so a login
+ * the profile endpoint cannot identify right now gets no card rather than a second, route-keyed
+ * one that would show the same numbers under another name.
+ */
+async function identifyLogin(
+  input: UsageInput,
+  credentials: ClaudeCredentialRecord,
+  lookup: ClaudeCredentialLookup,
+  fetchApi: typeof fetch,
+): Promise<ClaudeIdentity | "unusable" | "unidentified"> {
+  const now = lookup.now ?? Date.now;
+  const cache = usageCache();
+  const token = credentials.oauth.accessToken;
+  const cached = await cachedTokenIdentity(token, cache, now);
+  const configured = () =>
+    input.route.store === "claude" || input.route.store === "keychain"
+      ? readClaudeConfigIdentity(lookup)
+      : Promise.resolve(null);
+  if (cached && !("status" in cached)) return cached;
+  if (cached || (credentials.expires !== undefined && credentials.expires <= now()))
+    return (await configured()) ?? "unusable";
+  try {
+    const identity = await identifyToken(token, cache, fetchApi, now);
+    if (!("status" in identity)) return identity;
+    return (await configured()) ?? "unusable";
+  } catch (error) {
+    const fallback = await configured();
+    if (!fallback)
+      console.warn({ err: error, store: input.route.store }, "Claude login not identified yet");
+    return fallback ?? "unidentified";
+  }
+}
+
+function usageCache(): SharedCache {
+  return new SharedCache(claudeUsageCacheDirectory());
 }
 
 function claudeKeychainRoute(lookup: ClaudeCredentialLookup) {
@@ -516,62 +538,6 @@ export async function fetchUsage(
   fetchApi: typeof fetch = fetch,
   credentialLookup: ClaudeCredentialLookup = {},
 ): Promise<UsageReport> {
-  /**
-   * Scoped limits carried by `limits[]`.
-   *
-   * Entries are validated one at a time so a single malformed or newly-shaped entry
-   * cannot fail the whole response and take the windows that already parsed with it.
-   */
-  function scopedLimitsFromResponse(limits: ClaudeUsageResponse["limits"]): ScopedLimit[] {
-    if (!limits) return [];
-
-    const parsed: ScopedLimit[] = [];
-    for (const entry of limits) {
-      const result = ClaudeLimitSchema.safeParse(entry);
-      if (!result.success) {
-        console.warn({ err: result.error }, "Skipping unparseable Claude usage limit entry");
-        continue;
-      }
-      if (result.data.kind !== SCOPED_WEEKLY_KIND) continue;
-
-      const limit = scopedLimitFromEntry(result.data);
-      if (!limit) {
-        console.warn("Skipping scoped Claude usage limit with no resolvable scope name");
-        continue;
-      }
-      parsed.push(limit);
-    }
-    return parsed;
-  }
-
-  async function callClaudeApi(token: string, now: number): Promise<ClaudeUsageResponse | number> {
-    for (const [key, until] of rateLimitedUntil) {
-      if (until <= now) rateLimitedUntil.delete(key);
-    }
-    const tokenKey = hashAccountKey(token);
-    const limitedUntil = rateLimitedUntil.get(tokenKey);
-    if (limitedUntil !== undefined && limitedUntil > now)
-      throw rateLimitedError(limitedUntil - now);
-    rateLimitedUntil.delete(tokenKey);
-
-    const res = await fetchApi("https://api.anthropic.com/api/oauth/usage", {
-      signal: AbortSignal.timeout(15_000),
-      headers: {
-        Authorization: `Bearer ${token}`,
-        Accept: "application/json",
-        "anthropic-beta": CLAUDE_OAUTH_BETA,
-      },
-    });
-    if (res.status === 401 || res.status === 403) return res.status;
-    if (res.status === 429) {
-      const waitMs = retryAfterMs(res.headers.get("retry-after"), now);
-      if (waitMs !== null) rateLimitedUntil.set(tokenKey, now + waitMs);
-      throw rateLimitedError(waitMs);
-    }
-    if (!res.ok) throw new Error(`Claude usage API returned ${res.status}`);
-    return ClaudeUsageResponseSchema.parse(await res.json());
-  }
-
   const credentials = await resolveClaudeCredentials(input, credentialLookup);
   if (!credentials) throw new Error("Claude login store no longer exists");
   const refreshedBy =
@@ -589,15 +555,75 @@ export async function fetchUsage(
     });
   const { oauth } = credentials;
   const now = credentialLookup.now ?? Date.now;
-  const rejected = await verifyLoginAccount(oauth.accessToken, input.accountKey, fetchApi, now);
-  if (rejected !== undefined)
-    return unavailable({ kind: "rejected", status: rejected, refreshedBy });
-
+  const cache = usageCache();
   const plan = buildClaudePlan(oauth.subscriptionType, oauth.rateLimitTier);
-  const resp = await callClaudeApi(oauth.accessToken, now());
+  const login = await verifyLogin(oauth.accessToken, input.accountKey, cache, fetchApi, now);
+  if (login.kind === "rejected")
+    return unavailable({ kind: "rejected", status: login.status, refreshedBy });
+  if (login.kind !== "verified") {
+    // Never measure with a token that is not proven to be this card's account,
+    // and never stamp the new credentials' plan onto the old account's stale card.
+    const reading = input.accountKey
+      ? await lastReading(input.accountKey, { cache, now, schema: ClaudeUsageResponseSchema })
+      : null;
+    if (!reading) throw login.error;
+    return usageReport(reading.response, reading.plan, {
+      observedAt: reading.observedAt,
+      staleReason: login.reason,
+      now: now(),
+    });
+  }
 
-  if (typeof resp === "number") return unavailable({ kind: "rejected", status: resp, refreshedBy });
+  const reading = await readUsage(login.usageKey, oauth.accessToken, {
+    cache,
+    fetchApi,
+    now,
+    schema: ClaudeUsageResponseSchema,
+    plan,
+  });
+  if (reading.kind === "rejected")
+    return unavailable({ kind: "rejected", status: reading.status, refreshedBy });
+  if (reading.kind === "fresh") return usageReport(reading.response, plan);
+  return usageReport(reading.response, plan, {
+    observedAt: reading.observedAt,
+    staleReason: reading.kind === "stale" ? reading.reason : undefined,
+    now: now(),
+  });
+}
 
+/**
+ * Scoped limits carried by `limits[]`.
+ *
+ * Entries are validated one at a time so a single malformed or newly-shaped entry
+ * cannot fail the whole response and take the windows that already parsed with it.
+ */
+function scopedLimitsFromResponse(limits: ClaudeUsageResponse["limits"]): ScopedLimit[] {
+  if (!limits) return [];
+
+  const parsed: ScopedLimit[] = [];
+  for (const entry of limits) {
+    const result = ClaudeLimitSchema.safeParse(entry);
+    if (!result.success) {
+      console.warn({ err: result.error }, "Skipping unparseable Claude usage limit entry");
+      continue;
+    }
+    if (result.data.kind !== SCOPED_WEEKLY_KIND) continue;
+
+    const limit = scopedLimitFromEntry(result.data);
+    if (!limit) {
+      console.warn("Skipping scoped Claude usage limit with no resolvable scope name");
+      continue;
+    }
+    parsed.push(limit);
+  }
+  return parsed;
+}
+
+function usageReport(
+  resp: ClaudeUsageResponse,
+  plan: string | null,
+  previous?: { observedAt: number; staleReason?: string; now: number },
+): UsageReport {
   const scoped = reconcileScopedLimits(
     legacyScopedLimits(resp),
     scopedLimitsFromResponse(resp.limits),
@@ -612,6 +638,14 @@ export async function fetchUsage(
   }
 
   const details: UsageDetail[] = [];
+  if (previous?.staleReason) {
+    details.push({
+      id: "last_reading",
+      label: "Last reading",
+      value: `${formatWait(previous.now - previous.observedAt)} ago \u00b7 ${previous.staleReason}`,
+      tone: "warning",
+    });
+  }
   const extraUsageEnabled = resp.extra_usage?.is_enabled;
   if (extraUsageEnabled !== undefined) {
     details.push({
@@ -624,105 +658,50 @@ export async function fetchUsage(
   return {
     status: "available",
     planLabel: plan ?? undefined,
+    ...(previous ? { observedAt: new Date(previous.observedAt).toISOString() } : {}),
     windows,
     balances: [],
     details,
   };
 }
 
-// A 429 from the usage endpoint carries Retry-After, observed in the tens of minutes. Until it
-// passes, a fetch (including a forced Refresh) answers from here instead of calling again.
-const rateLimitedUntil = new Map<string, number>();
+type LoginCheck =
+  | { kind: "verified"; usageKey: string }
+  | { kind: "rejected"; status: number }
+  | { kind: "switched" | "unverified"; reason: string; error: Error };
 
-function retryAfterMs(header: string | null, now: number): number | null {
-  if (!header) return null;
-  const seconds = Number(header);
-  if (Number.isFinite(seconds)) return Math.max(0, seconds * 1000);
-  const at = Date.parse(header);
-  return Number.isNaN(at) ? null : Math.max(0, at - now);
-}
-
-function rateLimitedError(waitMs: number | null): Error {
-  const when = waitMs === null ? "later" : `in ${formatWait(waitMs)}`;
-  return new Error(`Rate limited by Claude. Try again ${when}.`);
-}
-
-function formatWait(ms: number): string {
-  const minutes = Math.max(1, Math.ceil(ms / 60_000));
-  return minutes < 60 ? `${minutes}m` : `${Math.ceil(minutes / 60)}h`;
-}
-
-// The OAuth usage endpoint meters the active organization selected by the token.
-type ClaudeIdentity = { key: string; label?: string } | { status: number };
-const PROFILE_TTL_MS = 300_000;
-const PROFILE_CACHE_LIMIT = 128;
-const profileCache = new Map<string, { at: number; result: Promise<ClaudeIdentity> }>();
-
-async function verifyLoginAccount(
+/**
+ * Prove which account the token in the login store belongs to before measuring with it. The
+ * store is re-read on every fetch, so after a tool swaps `.credentials.json` the token can belong
+ * to a different account than the card it is being fetched for.
+ */
+async function verifyLogin(
   token: string,
   accountKey: string | undefined,
+  cache: SharedCache,
   fetchApi: typeof fetch,
   now: () => number,
-): Promise<number | undefined> {
-  pruneProfileCache(now());
-  const profile = accountKey
-    ? await readProfile(token, fetchApi, now)
-    : await profileCache.get(hashAccountKey(token))?.result;
-  if (profile && "status" in profile) return profile.status;
-  if (accountKey && profile?.key !== accountKey)
-    throw new Error(
-      "This Claude login now belongs to a different account. Refresh the usage list.",
-    );
-}
-
-function pruneProfileCache(now: number): void {
-  for (const [key, entry] of profileCache) {
-    if (now - entry.at >= PROFILE_TTL_MS) profileCache.delete(key);
+): Promise<LoginCheck> {
+  if (!accountKey) {
+    // A card listed without an account (its login was expired or rejected then) measures
+    // whatever the store holds now, as before. It asks no extra profile call.
+    const known = await cachedTokenIdentity(token, cache, now);
+    if (known && "status" in known) return { kind: "rejected", status: known.status };
+    return { kind: "verified", usageKey: known?.key ?? `token:${hashAccountKey(token)}` };
   }
-}
-
-async function readProfile(
-  token: string,
-  fetchApi: typeof fetch,
-  now: () => number,
-): Promise<ClaudeIdentity> {
-  const tokenHash = hashAccountKey(token);
-  pruneProfileCache(now());
-  const pending = profileCache.get(tokenHash);
-  if (pending) return pending.result;
-  while (profileCache.size >= PROFILE_CACHE_LIMIT) {
-    const oldest = profileCache.keys().next().value;
-    if (oldest === undefined) break;
-    profileCache.delete(oldest);
-  }
-  const request = (async () => {
-    const response = await fetchApi("https://api.anthropic.com/api/oauth/profile", {
-      signal: AbortSignal.timeout(15_000),
-      headers: {
-        Authorization: `Bearer ${token}`,
-        Accept: "application/json",
-        "anthropic-beta": CLAUDE_OAUTH_BETA,
-      },
-    });
-    if (response.status === 401 || response.status === 403) return { status: response.status };
-    if (!response.ok) throw new Error(`Claude profile API returned ${response.status}`);
-    const profile = z
-      .object({
-        account: z.object({ uuid: z.string().min(1), email: z.string().optional() }),
-        organization: z.object({ uuid: z.string().min(1) }),
-      })
-      .parse(await response.json());
-    const account = profile.account;
-    return {
-      key: `${account.uuid}.${profile.organization.uuid}`,
-      ...(account.email ? { label: account.email } : {}),
-    };
-  })();
-  profileCache.set(tokenHash, { at: now(), result: request });
+  let identity: Awaited<ReturnType<typeof identifyToken>>;
   try {
-    return await request;
+    identity = await identifyToken(token, cache, fetchApi, now);
   } catch (error) {
-    if (profileCache.get(tokenHash)?.result === request) profileCache.delete(tokenHash);
-    throw error;
+    const failure = error instanceof Error ? error : new Error(String(error));
+    return { kind: "unverified", reason: "login not verified", error: failure };
   }
+  if ("status" in identity) return { kind: "rejected", status: identity.status };
+  if (identity.key === accountKey) return { kind: "verified", usageKey: identity.key };
+  const other = identity.label ?? "another account";
+  return {
+    kind: "switched",
+    reason: `login switched to ${other}`,
+    error: new Error(`This Claude login now belongs to ${other}. Refresh the usage list.`),
+  };
 }

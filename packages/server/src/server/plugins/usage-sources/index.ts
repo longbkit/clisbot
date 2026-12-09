@@ -436,11 +436,25 @@ export class UsageSourceRegistry {
       this.fetchBeforeDeadline(known.source, login.input),
     );
     const loginErrors: NonNullable<UsageReportEntry["loginErrors"]> = [];
+    let recentFallback: Extract<UsageReport, { status: "available" }> | undefined;
+    let staleFallback: Extract<UsageReport, { status: "available" }> | undefined;
     for (const [index, login] of known.logins.entries()) {
       const report = await attempts[index]!;
-      if (report.status === "available") return { report };
+      if (report.status === "available") {
+        if (isStaleWarningReport(report)) {
+          staleFallback ??= report;
+          continue;
+        }
+        if (report.observedAt !== undefined) {
+          recentFallback ??= report;
+          continue;
+        }
+        return { report };
+      }
       loginErrors.push({ harness: login.harness, report });
     }
+    const fallback = recentFallback ?? staleFallback;
+    if (fallback) return { report: fallback };
     // COMPAT(usageLoginErrors): added in v0.11.0, remove after 2027-04-05 once app floor >= v0.11.0.
     // Keep the final single report so older apps still parse and display failed accounts.
     return { report: loginErrors[loginErrors.length - 1]!.report, loginErrors };
@@ -454,6 +468,13 @@ export class UsageSourceRegistry {
       return { status: "error", error: error instanceof Error ? error.message : String(error) };
     }
   }
+}
+
+function isStaleWarningReport(report: Extract<UsageReport, { status: "available" }>): boolean {
+  return (
+    report.details?.some((detail) => detail.id === "last_reading" && detail.tone === "warning") ??
+    false
+  );
 }
 
 // The legacy RPC has only an error string; the current app owns its own presentation.
