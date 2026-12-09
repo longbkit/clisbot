@@ -1,8 +1,8 @@
-// COMPAT(clisbot-control-plane): the tool-path channel-reply MCP endpoint (E4).
-// The `token` is the opaque binding ref the agent-spec resolver embedded in the
-// mcpServers URL at create time (`/mcp/channel/<opaque-binding-ref>`) — it is
-// passed verbatim to the ops layer, which decodes it; a malformed ref is a
-// clean tool error, never a route-level failure.
+// COMPAT(channelMcpPathToken): the legacy tool-path channel-reply MCP route,
+// `/mcp/channel/<capability>`. It serves only a capability issued before the
+// token moved to the `Authorization` header (its Agent was created with this
+// URL), and nothing when `CLISBOT_HUB_CHANNEL_MCP_PATH_TOKENS=off`
+// (`channels/channel-reply-endpoint.ts`). Remove after 2027-01-31.
 import { createFileRoute } from "@tanstack/react-router";
 import { getApplication } from "../../../server/runtime.js";
 
@@ -10,13 +10,17 @@ export const Route = createFileRoute("/mcp/channel/$token")({
   server: {
     handlers: {
       POST: async ({ request }) =>
-        (await getApplication()).operations.handleChannelReplyMcp(request, tokenFrom(request)),
+        (await getApplication()).operations.handleChannelReplyMcp(
+          request,
+          tokenFrom(request),
+          "path",
+        ),
     },
   },
 });
 
 function tokenFrom(request: Request): string {
-  // The binding ref is base64url (no `/`, no percent-escaping needed), so the
+  // The capability is base64url (no `/`, no percent-escaping needed), so the
   // raw pathname segment is the token.
   return new URL(request.url).pathname.split("/")[3] ?? "";
 }

@@ -894,6 +894,7 @@ async function createChannelReplyServerAtComposition(
       store: new ChannelStore(options.databaseRuntime),
       outputStore: options.database,
       resolveCapability: (token) => capabilities.resolve(token, organizations[0]!.id),
+      admitsPathToken: (token) => capabilities.admitsPathToken(token),
       reserveTurnOutput: (token) => capabilities.reserveTurnOutput(token),
       noteDelivery: (token, delivery) => capabilities.noteDelivery(token, delivery),
       admitProgress: (token) => capabilities.admitProgress(token),
