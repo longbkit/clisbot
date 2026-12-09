@@ -46,6 +46,23 @@ test("an application ping claims a socket lease", () => {
   expect(lease.listExpired()).toEqual([rawSocket]);
 });
 
+test("application socket lease outlives background-tab timer clamping and expires after 180s", () => {
+  expect(APPLICATION_SOCKET_LEASE_MS).toBe(180_000);
+  let now = 0;
+  const lease = new ApplicationSocketLease<object>(() => now);
+  const backgroundSocket = {};
+
+  lease.claim(backgroundSocket);
+
+  for (const elapsedMs of [60_000, 120_000, 179_999]) {
+    now = elapsedMs;
+    expect(lease.listExpired()).toEqual([]);
+  }
+
+  now = 180_000;
+  expect(lease.listExpired()).toEqual([backgroundSocket]);
+});
+
 test("the shared physical send boundary rejects binary above the hard bound", () => {
   const sent: Array<string | Uint8Array | ArrayBuffer> = [];
   let terminated = false;

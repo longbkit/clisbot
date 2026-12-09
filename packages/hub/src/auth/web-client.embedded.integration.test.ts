@@ -213,9 +213,16 @@ it("keeps an existing Google account, organization and browser session when the 
   expect(exchanged.headers.get("access-control-allow-origin")).toBe(HUB_WEB_CLIENT_ORIGIN);
   expect(exchanged.headers.has("set-cookie")).toBe(false);
   const credentials = z
-    .object({ access_token: z.string(), refresh_token: z.string() })
+    .object({ access_token: z.string(), refresh_token: z.string(), expires_in: z.number() })
     .parse(await exchanged.json());
   expect(credentials.refresh_token).toBeTruthy();
+  expect(credentials.expires_in).toBe(3600);
+  const jwtPayload = z
+    .object({ iat: z.number(), exp: z.number() })
+    .parse(
+      JSON.parse(Buffer.from(credentials.access_token.split(".")[1]!, "base64url").toString()),
+    );
+  expect(jwtPayload.exp - jwtPayload.iat).toBe(3600);
   const bearer = await fetchHub(
     new Request(`${origin}/api/auth/clisbot/state`, {
       headers: {
@@ -237,6 +244,10 @@ it("keeps an existing Google account, organization and browser session when the 
     refresh_token: credentials.refresh_token,
   });
   expect(refresh.status).toBe(200);
+  const refreshed = z
+    .object({ access_token: z.string(), refresh_token: z.string(), expires_in: z.number() })
+    .parse(await refresh.json());
+  expect(refreshed.expires_in).toBe(3600);
   const browser = await auth.handle(
     new Request(`${origin}/api/auth/clisbot/state`, { headers: { cookie: originalCookie } }),
   );

@@ -145,7 +145,7 @@ so the JS thread is the next suspect. `jsStallMaxMs` and `jsStallTotalMs` below 
   and at most one refresh, and go out as soon as the token is known, before the rotated refresh
   token is written (`currentAccessToken` in `transport/create.native.ts`).
 - **Stored access token.** A refresh stores the access token and its expiry in the same keystore
-  entry as the refresh token (one write, as before). A relaunch within its 5 minutes, minus a
+  entry as the refresh token (one write, as before). A relaunch within its 1 hour, minus a
   30 s margin, uses it without a refresh. The Hub refusing it takes the usual single 401 retry.
 - **Wider per-host limit on Android.** `fetch` runs on React Native's shared OkHttp client, which
   sends at most 5 calls to one host and queues the rest, so the 16 startup requests to the Hub
@@ -258,7 +258,7 @@ be aborted from the renderer, so the renderer stops waiting at the same deadline
 already had 8 s handshake and 16 s request deadlines in `HubDeviceTransport`.
 
 The desktop main process refreshes the Hub sign-in itself (`packages/desktop/src/features/hub-client.ts`).
-Access tokens last 5 minutes, so it refreshes every few minutes, and it ends the sign-in only when
+Access tokens last 1 hour, so it refreshes hourly, and it ends the sign-in only when
 the Hub answers `400 invalid_grant`, as the browser and native transports do. A network error,
 timeout (15 s), 5xx or 429 keeps the stored credential, fails that request as unreachable and
 retries on the next one. It logs the reason either way (`[hub-client]` in the main-process log).

@@ -285,8 +285,8 @@ export class DesktopHubClient {
   /**
    * Null only when this device holds no credential for the Hub or the Hub rejected it
    * (`invalid_grant`); both mean "sign in again". Any other failure throws and keeps the
-   * credential: access tokens last 5 minutes, so a refresh runs every few minutes and a
-   * network blip must not end the sign-in.
+   * credential: access tokens last 1 hour, so a routine refresh during a network blip
+   * must not end the sign-in.
    */
   private async performRefresh(origin: string): Promise<string | null> {
     const refreshToken = await this.readRefreshCredential(origin);
