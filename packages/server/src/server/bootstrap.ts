@@ -17,7 +17,10 @@ import { unarchiveWorkspaceAgents } from "./workspace-archive-service.js";
 import { createRestartRecovery } from "./agent/restart-recovery/index.js";
 import { sendPromptToAgent, unarchiveAgentState } from "./agent/agent-prompt.js";
 import { createChangeRequestWatches } from "./agent/change-request-watches/index.js";
-import { createIdleRuntimeCleanup } from "./agent/idle-runtime-cleanup/index.js";
+import {
+  createIdleRuntimeCleanup,
+  DEFAULT_IDLE_RUNTIME_PERIOD_MS,
+} from "./agent/idle-runtime-cleanup/index.js";
 import {
   createFinishSubscriptions,
   createFinishObservation,
@@ -233,6 +236,10 @@ import {
   GLOBAL_PROVIDER_SNAPSHOT_KEY,
   type ProviderSnapshotTransition,
 } from "./agent/provider-snapshot-manager.js";
+import {
+  AgentResidencyConfigSchema,
+  type AgentResidencyConfig,
+} from "@clisbot/protocol/agent-residency";
 import type {
   AgentProfile,
   AgentSkillSelection,
@@ -525,6 +532,8 @@ export interface ClisbotDaemonConfig {
   downloadTokenTtlMs?: number;
   agentProviderSettings?: AgentProviderRuntimeSettingsMap;
   idleRuntimeCleanup?: boolean;
+  /** Idle windows and the resident-runtime cap (`agents.residency`), applied live. */
+  agentResidency?: AgentResidencyConfig;
   resumeOnStartup?: boolean;
   resumePrompt?: string;
   providerCatalogRefreshTimeoutMs?: number;
@@ -702,6 +711,12 @@ function resolveReloadEnv(config: ClisbotDaemonConfig): NodeJS.ProcessEnv {
   return config.configReload?.env ?? process.env;
 }
 
+function initialAgentResidency(
+  config: ResolvedDaemonSettings,
+): Pick<MutableDaemonConfig, "residency"> {
+  return config.agentResidency ? { residency: config.agentResidency } : {};
+}
+
 function createInitialMutableDaemonConfig(config: ResolvedDaemonSettings): MutableDaemonConfig {
   const providers = config.providerOverrides ?? {};
 
@@ -728,6 +743,7 @@ function createInitialMutableDaemonConfig(config: ResolvedDaemonSettings): Mutab
     autoArchiveAfterMerge: config.autoArchiveAfterMerge ?? false,
     enableTerminalAgentHooks: config.enableTerminalAgentHooks ?? false,
     idleRuntimeCleanup: config.idleRuntimeCleanup !== false,
+    ...initialAgentResidency(config),
     resumeOnStartup: config.resumeOnStartup === true,
     resumePrompt: config.resumePrompt ?? "Resume working.",
     appendSystemPrompt: config.appendSystemPrompt ?? "",
@@ -1958,6 +1974,11 @@ export async function createClisbotDaemon(
     daemonConfigStore,
     idleRuntimeCleanup,
   );
+  const unsubscribeAgentResidency = connectAgentResidencyConfig(daemonConfigStore, {
+    agentManager,
+    idleRuntimeCleanup,
+    legacyIdleCloseMs: config.closeIdleSessionsAfterMs,
+  });
 
   const createAgentToolHostDependencies = (
     runtime: ClisbotToolRuntimeContext,
@@ -2522,6 +2543,7 @@ export async function createClisbotDaemon(
     workspaceReconciliation.dispose();
     scriptHealthMonitor.stop();
     unsubscribeIdleRuntimeCleanup();
+    unsubscribeAgentResidency();
     await idleRuntimeCleanup.close();
     // Freeze both ingress and registration before taking the agent closure snapshot.
     wsServer?.prepareForShutdown();
@@ -2676,6 +2698,39 @@ function scheduleSavedLocalServices(home: string, logger: Pick<Logger, "warn">):
     );
   }, 1000);
   timer.unref();
+}
+
+/**
+ * `agents.residency`, applied live: the certified-idle close window, the idle
+ * runtime collector's window and the resident-runtime cap. An unset field is
+ * its default; `agents.closeIdleSessionsAfterMs` stays the close window's
+ * default until `idleCloseMinutes` is set.
+ */
+export function connectAgentResidencyConfig(
+  store: DaemonConfigStore,
+  owners: {
+    agentManager: Pick<AgentManager, "setResidency">;
+    idleRuntimeCleanup: Pick<ReturnType<typeof createIdleRuntimeCleanup>, "setIdlePeriodMs">;
+    legacyIdleCloseMs: number | undefined;
+  },
+): () => void {
+  const apply = (value: unknown) => {
+    const residency = AgentResidencyConfigSchema.optional().parse(value) ?? {};
+    owners.agentManager.setResidency({
+      idleCloseMs:
+        residency.idleCloseMinutes !== undefined
+          ? residency.idleCloseMinutes * 60_000
+          : (owners.legacyIdleCloseMs ?? 0),
+      maxResidentRuntimes: residency.maxResidentRuntimes,
+    });
+    owners.idleRuntimeCleanup.setIdlePeriodMs(
+      residency.idleRuntimeCleanupMinutes !== undefined
+        ? residency.idleRuntimeCleanupMinutes * 60_000
+        : DEFAULT_IDLE_RUNTIME_PERIOD_MS,
+    );
+  };
+  apply(store.get().residency);
+  return store.onFieldChange("residency", apply);
 }
 
 export function connectIdleRuntimeCleanupConfig(

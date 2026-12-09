@@ -102,9 +102,10 @@ The other providers do not certify:
 | ACP providers (Grok, Copilot, Cursor, Kimi, custom `acp`) | The ACP protocol has no background-work signal. |
 | Pi, OMP                                                   | Not assessed; they do not implement the check.  |
 
-For a certifying provider, `agents.closeIdleSessionsAfterMs` sets the idle window (default 30
-minutes, `0` disables) and `agents.providers.<id>.closeIdleSessionsAfterMs` overrides it per
-provider. Windows under a minute are raised to a minute. Both are read at startup. The close is the
+For a certifying provider, `agents.residency.idleCloseMinutes` sets the idle window (default 30
+minutes, `0` disables, otherwise 5–10080) and applies live, from Settings or a config reload. Unset,
+the startup-only `agents.closeIdleSessionsAfterMs` stands in for it. `agents.providers.<id>.closeIdleSessionsAfterMs`
+overrides both per provider and is read at startup. The close is the
 same close as daemon shutdown: the record lands in `closed` and the next prompt, Hub execution, or
 load resumes it. An agent counts as idle only while it has no run, no pending permission or
 permission response, no in-flight lifecycle or foreground mutation, no queued session events or
@@ -116,7 +117,8 @@ draining events with nothing awaited before the agent is removed. A prompt that 
 therefore either keeps it resident or waits for a close already past that check and then resumes
 it. Internal agents are never closed this way.
 
-Idle resumable runtimes are collected after one hour without activity, checked once a minute.
+Idle resumable runtimes are collected after one hour without activity
+(`agents.residency.idleRuntimeCleanupMinutes`, 5–10080, live), checked once a minute.
 Collection releases the process and preserves the agent record, conversation, relationships, and
 provider session. The next prompt resumes that session. Set `agents.idleRuntimeCleanup: false` in
 host config to disable automatic collection. The host setting applies immediately; config-file edits
@@ -124,7 +126,17 @@ apply on reload. Disabling invalidates pending safety checks and close admission
 started finishes. Re-enabling keeps the existing idle timestamps.
 
 Foreground runs, permissions and responses, queued deliveries, lifecycle operations, and working
-managed or native descendants prevent collection. Outstanding local or remote finish subscriptions
+managed or native descendants prevent collection.
+
+`agents.residency.maxResidentRuntimes` (1–1000, unset = no cap, live) caps how many provider runtimes
+stay resident on the Host (`agent/resident-runtimes.ts`). Each is a provider process, about 300 MB
+for Claude Code, and the idle windows alone let a busy Host hold more than its memory allows. When a
+runtime is about to start (a create or a resume), when the cap is lowered, and after every idle sweep,
+the least recently active runtimes that the idle-close test above would close are closed until the
+count fits. When none qualifies, the new runtime starts anyway and the daemon logs
+`Resident runtime cap reached and nothing else is idle`; the cap never refuses a prompt. Each close
+logs `Closed idle agent session to stay within the resident runtime cap`. The `agents.residency`
+block is replaced whole on write: a field left out returns to its default. Outstanding local or remote finish subscriptions
 also protect their caller, including registration, recovery and notification dispatch acknowledgment.
 An idle managed child can still own background work.
 

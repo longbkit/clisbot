@@ -619,3 +619,93 @@ describe("both idle collectors share one set of protections", () => {
     expect(fixture.client.sessions[0]!.closeCalls).toBe(1);
   });
 });
+
+describe("the resident runtime cap and live idle windows (agents.residency)", () => {
+  async function createIdle(fixture: Fixture, prompt: string) {
+    const created = await fixture.manager.createAgent(
+      { provider: "codex", cwd: fixture.workdir },
+      undefined,
+      { workspaceId: undefined },
+    );
+    await sendPrompt(fixture, created.id, prompt);
+    // updatedAt is wall-clock: keep each agent's last activity distinct.
+    await new Promise((resolve) => setTimeout(resolve, 5));
+    return created;
+  }
+  const residency = (maxResidentRuntimes: number | undefined) => ({
+    idleCloseMs: IDLE_MS,
+    maxResidentRuntimes,
+  });
+
+  test("closes the least recently active idle runtime to make room for a new one", async () => {
+    // Production: 56 resident Claude processes filled a 28 GiB pod; idle ones waited out
+    // fixed windows while new sessions kept starting.
+    const fixture = createFixture();
+    const { manager } = fixture;
+    const oldest = await createIdle(fixture, "a");
+    const middle = await createIdle(fixture, "b");
+    manager.setResidency(residency(2));
+
+    const newest = await createIdle(fixture, "c");
+    await manager.waitForAgentClose(oldest.id);
+
+    expect(manager.getAgent(oldest.id)).toBeNull();
+    expect(manager.getAgent(middle.id)?.lifecycle).toBe("idle");
+    expect(manager.getAgent(newest.id)?.lifecycle).toBe("idle");
+    // A closed runtime resumes on its next prompt like any idle close.
+    await sendPrompt(fixture, oldest.id, "again");
+    expect(manager.getAgent(oldest.id)?.lifecycle).toBe("idle");
+  });
+
+  test("never closes a runtime that is not idle, and still starts the new one", async () => {
+    const fixture = createFixture();
+    const { manager, client } = fixture;
+    const busy = await createIdle(fixture, "a");
+    const viewed = await createIdle(fixture, "b");
+    client.sessions[0]!.backgroundWork = true;
+    manager.setAgentTimelineViewedProbe((agentId) => agentId === viewed.id);
+    manager.setResidency(residency(2));
+
+    const started = await createIdle(fixture, "c");
+
+    expect(manager.getAgent(started.id)?.lifecycle).toBe("idle");
+    expect(manager.getAgent(busy.id)).not.toBeNull();
+    expect(manager.getAgent(viewed.id)).not.toBeNull();
+    expect(client.sessions.every((session) => !session.closed)).toBe(true);
+
+    // Once one of them goes idle, the next sweep brings the count back under the cap.
+    client.sessions[0]!.backgroundWork = false;
+    fixture.clock.runSweep();
+    await manager.waitForAgentClose(busy.id);
+    expect(manager.getAgent(busy.id)).toBeNull();
+    expect(manager.getAgent(viewed.id)).not.toBeNull();
+  });
+
+  test("lowering the cap live closes idle runtimes down to it, oldest first", async () => {
+    const fixture = createFixture();
+    const { manager } = fixture;
+    const first = await createIdle(fixture, "a");
+    const second = await createIdle(fixture, "b");
+    const third = await createIdle(fixture, "c");
+
+    manager.setResidency(residency(1));
+    await manager.waitForAgentClose(first.id);
+    await manager.waitForAgentClose(second.id);
+
+    expect(manager.getAgent(first.id)).toBeNull();
+    expect(manager.getAgent(second.id)).toBeNull();
+    expect(manager.getAgent(third.id)?.lifecycle).toBe("idle");
+  });
+
+  test("applies a shorter idle close window live", async () => {
+    const fixture = createFixture();
+    const { manager, clock } = fixture;
+    const created = await createIdle(fixture, "a");
+
+    manager.setResidency({ idleCloseMs: 10 * 60_000, maxResidentRuntimes: undefined });
+    clock.advance(10 * 60_000);
+    await manager.waitForAgentClose(created.id);
+
+    expect(manager.getAgent(created.id)).toBeNull();
+  });
+});
