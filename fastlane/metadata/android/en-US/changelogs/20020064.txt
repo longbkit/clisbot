@@ -1,0 +1,5 @@
+- Switch providers mid-chat. Take your Bot or Work conversation to another provider and review the new session’s permissions before switching.
+- Background work. See and stop supported agents’ background tasks and heartbeats from the chat. (#6220 by @fxlelouarn)
+- Turn and session stats. See timing and, where the provider reports them, token usage and cost.
+
+Full notes: https://clisbot.com/changelog
