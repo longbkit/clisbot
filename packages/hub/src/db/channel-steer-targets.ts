@@ -5,8 +5,9 @@
 //
 // Each attempt counts itself in `dispatches` before it sends, and in
 // `undelivered` once it is known not to have reached the agent. The record is
-// forgotten only while the two are equal: an attempt whose outcome is unknown,
-// still in flight or lost, keeps the turn for every later attempt. Each step is
+// forgotten while the two are equal, or when the Host refuses the Steer: an
+// attempt whose outcome is unknown, still in flight or lost, otherwise keeps
+// the turn for every later attempt. Each step is
 // one conditional statement, so concurrent attempts need no transaction.
 import { and, eq, isNull, lt, notExists, sql } from "drizzle-orm";
 import * as schema from "./schema.js";
@@ -26,6 +27,8 @@ export class ChannelSteerTargetStore {
       begin: (agentId: string, messageId: string) => this.begin(organizationId, agentId, messageId),
       undelivered: (agentId: string, messageId: string, turnId: string | null) =>
         this.markUndelivered(organizationId, agentId, messageId, turnId),
+      refused: (agentId: string, messageId: string, turnId: string | null) =>
+        this.forgetRefused(organizationId, agentId, messageId, turnId),
     };
   }
 
@@ -94,6 +97,22 @@ export class ChannelSteerTargetStore {
           eq(targets.undelivered, row.dispatches),
         ),
       );
+  }
+
+  /**
+   * The Host refused an attempt naming `turnId`, which proves no attempt of the
+   * message reached the agent (`channels/daemon/steer-target.ts`): forget the
+   * record while it still names that turn, whatever attempts it counted.
+   */
+  async forgetRefused(
+    organizationId: string,
+    agentId: string,
+    messageId: string,
+    turnId: string | null,
+  ): Promise<void> {
+    await this.database
+      .delete(targets)
+      .where(and(key(organizationId, agentId, messageId), sameTurn(turnId)));
   }
 
   /**

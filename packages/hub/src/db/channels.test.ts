@@ -1118,6 +1118,24 @@ describe("channel_steer_targets", () => {
     assert.equal(await targets.find("agent-1", "steer-late"), "turn-a");
   });
 
+  it("forgets a turn the Host refused, whatever attempts it counted, but not another turn", async () => {
+    const targets = store.steerTargets.forOrganization(ORGANIZATION_ID);
+    await targets.claim("agent-1", "steer-refused", "turn-a");
+    await targets.begin("agent-1", "steer-refused"); // Outcome unknown: never counted.
+    await targets.begin("agent-1", "steer-refused");
+    await targets.refused("agent-1", "steer-refused", "turn-other");
+    assert.equal(
+      await targets.find("agent-1", "steer-refused"),
+      "turn-a",
+      "a stale turn forgets nothing",
+    );
+    await targets.refused("agent-1", "steer-refused", "turn-a");
+    assert.equal(await targets.find("agent-1", "steer-refused"), undefined);
+    await targets.claim("agent-1", "steer-refused-idle", null);
+    await targets.refused("agent-1", "steer-refused-idle", null);
+    assert.equal(await targets.find("agent-1", "steer-refused-idle"), undefined);
+  });
+
   it("is pruned with the ingress rows, never while a row still carries its message", async () => {
     const targets = store.steerTargets.forOrganization(ORGANIZATION_ID);
     await targets.claim("agent-1", "steer-carried", "turn-a");

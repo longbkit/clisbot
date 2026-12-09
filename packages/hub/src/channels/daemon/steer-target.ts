@@ -10,12 +10,16 @@
  * turn its first attempt recorded, from any Hub process: a delivered message
  * replayed after a restart, a lost acknowledgement or on another replica is
  * answered as delivered, not as `agent_request_key_conflict`. The record is kept
- * after success for exactly that replay. It is dropped only once every attempt
- * that began sending is known not to have reached the agent: the Host never saw
- * it, or refused the Steer before the agent saw it. One attempt with an unknown
- * outcome, in flight or lost, keeps the turn for good. A Host from 2.2.2 frees a
- * refused attempt's receipt, so after the drop the next attempt reads the turn
- * again.
+ * after success for exactly that replay. It is dropped once every attempt that
+ * began sending is known not to have reached the agent (the Host never saw it),
+ * and at once when the Host refuses the Steer: an attempt with an unknown
+ * outcome otherwise keeps the turn for good. A refusal proves no attempt of the
+ * message reached the agent: the Host checks the message's receipt first, and
+ * answers a delivered one as delivered and one in flight as unconfirmed, never
+ * with a refusal. From 2.2.2 it frees the refused attempt's receipt, so the next
+ * attempt reads the turn again. Kept, the dead turn was named on every later
+ * attempt and refused every time ("Active turn changed before steering could
+ * be delivered"), so the message could never be sent (2026-12-02).
  *
  * A Steer can still be refused: the Host's snapshot can call the agent idle
  * while it holds a run (a turn still starting, one the Host is still closing),
@@ -44,6 +48,8 @@ export interface SteerTargetStore {
   begin(agentId: string, messageId: string): Promise<SteerTurn | undefined>;
   /** Count a begun attempt naming `turn` as undelivered; forget the record once all are. */
   undelivered(agentId: string, messageId: string, turn: SteerTurn): Promise<void>;
+  /** The Host refused an attempt naming `turn`: forget the record if it still names it. */
+  refused(agentId: string, messageId: string, turn: SteerTurn): Promise<void>;
 }
 
 /** Refusals the Host gives before the provider sees the prompt (`agent-prompt.ts`, `agent-manager.ts`). */
@@ -163,8 +169,8 @@ export async function settleSteerTurn(
   error: unknown,
 ): Promise<void> {
   if (messageId === undefined) return;
-  if (error instanceof HostNotReachedError || isSteerRefusal(error))
-    await store.undelivered(agentId, messageId, turn);
+  if (isSteerRefusal(error)) await store.refused(agentId, messageId, turn);
+  else if (error instanceof HostNotReachedError) await store.undelivered(agentId, messageId, turn);
 }
 
 /** Count the attempt, send it, and count a failure that provably reached no agent. */
@@ -212,6 +218,10 @@ export function createMemorySteerTargets(): SteerTargetStore {
       if (record === undefined || record.turn !== turn) return;
       record.undelivered += 1;
       if (record.undelivered >= record.dispatches) records.delete(k);
+    },
+    refused: async (agentId, messageId, turn) => {
+      const k = key(agentId, messageId);
+      if (records.get(k)?.turn === turn) records.delete(k);
     },
   };
 }
