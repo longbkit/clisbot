@@ -512,6 +512,56 @@ test("failed fallbacks preserve the final problem", async () => {
   });
 });
 
+test("multi-login fallback prefers a fresh available reading over a stale switched login", async () => {
+  const staleSwitched = {
+    status: "available" as const,
+    observedAt: "2026-12-04T08:00:00.000Z",
+    windows: [{ id: "five_hour", label: "Session", usedPct: 12 }],
+    details: [
+      {
+        id: "last_reading",
+        label: "Last reading",
+        value: "1m ago · login switched to bob@example.com",
+        tone: "warning" as const,
+      },
+    ],
+  };
+  const fresh = {
+    status: "available" as const,
+    windows: [{ id: "five_hour", label: "Session", usedPct: 34 }],
+  };
+  const recentHealthy = {
+    status: "available" as const,
+    observedAt: "2026-12-04T08:00:00.000Z",
+    windows: [{ id: "five_hour", label: "Session", usedPct: 12 }],
+    details: [],
+  };
+
+  let secondReport: unknown = fresh;
+  const registry = new UsageSourceRegistry();
+  registry.register(
+    source({
+      id: "claude",
+      discover: async () => [
+        { key: "same", harness: "Claude", input: 0 },
+        { key: "same", harness: "Pi", input: 1 },
+      ],
+      fetch: async (input) => (input === 0 ? staleSwitched : secondReport),
+    }),
+  );
+
+  // Login 0 returned a stale switched reading; login 1 returned fresh data -> prefer login 1.
+  expect((await registry.listReports({ forceRefresh: true }))[0]?.report).toEqual(fresh);
+
+  // Login 1 returned a healthy recent (non-warning) reading -> still beats stale switched login 0.
+  secondReport = recentHealthy;
+  expect((await registry.listReports({ forceRefresh: true }))[0]?.report).toEqual(recentHealthy);
+
+  // No healthier login succeeded -> fall back to login 0's stale available reading.
+  secondReport = { status: "error", error: "Pi unreachable" };
+  expect((await registry.listReports({ forceRefresh: true }))[0]?.report).toEqual(staleSwitched);
+});
+
 test("session discovery rechecks logins, reuses cached usage, and includes live agent reports globally", async () => {
   const sessions = new Map([
     ["one", { provider: "claude", env: { HOME: "/one" }, sessionKey: "launch-1" }],

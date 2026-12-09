@@ -10,7 +10,13 @@ export const STALE_READING_LIMIT_MS = 6 * 3_600_000;
 const DEFAULT_COOLDOWN_MS = 300_000;
 
 const UsageRecordSchema = z.object({
-  snapshot: z.object({ observedAt: z.number(), response: z.unknown() }).optional(),
+  snapshot: z
+    .object({
+      observedAt: z.number(),
+      response: z.unknown(),
+      plan: z.string().nullable().optional(),
+    })
+    .optional(),
   cooldownUntil: z.number().optional(),
 });
 type UsageRecord = z.infer<typeof UsageRecordSchema>;
@@ -29,6 +35,7 @@ interface ReadingContext<T> {
   fetchApi: typeof fetch;
   now: () => number;
   schema: ZodType<T>;
+  plan?: string | null;
 }
 
 /** The usage for `usageKey`, measured with `token` only when no process measured it recently. */
@@ -58,12 +65,14 @@ export async function readUsage<T>(
 /** The last good measurement for an account, if one is young enough to show. */
 export async function lastReading<T>(
   usageKey: string,
-  context: Omit<ReadingContext<T>, "fetchApi">,
-): Promise<{ response: T; observedAt: number } | null> {
+  context: Omit<ReadingContext<T>, "fetchApi" | "plan">,
+): Promise<{ response: T; observedAt: number; plan: string | null } | null> {
   const snapshot = (await readRecord(usageKey, context))?.snapshot;
   if (!snapshot || context.now() - snapshot.observedAt > STALE_READING_LIMIT_MS) return null;
   const parsed = context.schema.safeParse(snapshot.response);
-  return parsed.success ? { response: parsed.data, observedAt: snapshot.observedAt } : null;
+  return parsed.success
+    ? { response: parsed.data, observedAt: snapshot.observedAt, plan: snapshot.plan ?? null }
+    : null;
 }
 
 async function readRecord(
@@ -122,7 +131,13 @@ async function measure<T>(
     );
   const body: unknown = await response.json();
   const parsed = context.schema.parse(body);
-  const next: UsageRecord = { snapshot: { observedAt: context.now(), response: body } };
+  const next: UsageRecord = {
+    snapshot: {
+      observedAt: context.now(),
+      response: body,
+      ...(context.plan ? { plan: context.plan } : {}),
+    },
+  };
   await context.cache.write("account", usageKey, next);
   return { kind: "fresh", response: parsed };
 }

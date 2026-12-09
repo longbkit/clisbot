@@ -561,12 +561,13 @@ export async function fetchUsage(
   if (login.kind === "rejected")
     return unavailable({ kind: "rejected", status: login.status, refreshedBy });
   if (login.kind !== "verified") {
-    // Never measure with a token that is not proven to be this card's account.
+    // Never measure with a token that is not proven to be this card's account,
+    // and never stamp the new credentials' plan onto the old account's stale card.
     const reading = input.accountKey
       ? await lastReading(input.accountKey, { cache, now, schema: ClaudeUsageResponseSchema })
       : null;
     if (!reading) throw login.error;
-    return usageReport(reading.response, plan, {
+    return usageReport(reading.response, reading.plan, {
       observedAt: reading.observedAt,
       staleReason: login.reason,
       now: now(),
@@ -578,6 +579,7 @@ export async function fetchUsage(
     fetchApi,
     now,
     schema: ClaudeUsageResponseSchema,
+    plan,
   });
   if (reading.kind === "rejected")
     return unavailable({ kind: "rejected", status: reading.status, refreshedBy });

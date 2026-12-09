@@ -156,74 +156,80 @@ export default function contribute(server) {
 
 test("built-in sources deduplicate cross-harness accounts and fall back without session wiring", async () => {
   const root = await mkdtemp(path.join(os.tmpdir(), "usage-cross-harness-"));
-  const home = path.join(root, "home");
-  const plugins = path.join(root, "plugins");
-  const codexHome = path.join(home, ".codex");
-  const env = { CODEX_HOME: codexHome };
-  async function json(file: string, value: unknown) {
-    await mkdir(path.dirname(file), { recursive: true });
-    await writeFile(file, JSON.stringify(value));
-  }
-  async function codexToken(token: string) {
-    await json(path.join(codexHome, "auth.json"), {
-      tokens: { access_token: token, account_id: "chatgpt-one" },
+  const usageCacheDir = path.join(root, "usage-cache");
+  const previousCacheDir = process.env.CLISBOT_CLAUDE_USAGE_CACHE_DIR;
+  process.env.CLISBOT_CLAUDE_USAGE_CACHE_DIR = usageCacheDir;
+  let client: DaemonClient | undefined;
+  let daemon: Awaited<ReturnType<typeof createTestClisbotDaemon>> | undefined;
+  try {
+    const home = path.join(root, "home");
+    const plugins = path.join(root, "plugins");
+    const codexHome = path.join(home, ".codex");
+    const env = { CODEX_HOME: codexHome };
+    async function json(file: string, value: unknown) {
+      await mkdir(path.dirname(file), { recursive: true });
+      await writeFile(file, JSON.stringify(value));
+    }
+    async function codexToken(token: string) {
+      await json(path.join(codexHome, "auth.json"), {
+        tokens: { access_token: token, account_id: "chatgpt-one" },
+      });
+    }
+    await codexToken("fixture-codex");
+    const openCodePath = path.join(home, ".local", "share", "opencode", "auth.json");
+    await json(openCodePath, {
+      openai: { type: "oauth", access: "fixture-opencode", accountId: "chatgpt-one" },
     });
-  }
-  await codexToken("fixture-codex");
-  const openCodePath = path.join(home, ".local", "share", "opencode", "auth.json");
-  await json(openCodePath, {
-    openai: { type: "oauth", access: "fixture-opencode", accountId: "chatgpt-one" },
-  });
-  const piPath = path.join(home, ".pi", "agent", "auth.json");
-  await json(piPath, {
-    "openai-codex": { type: "oauth", access: "fixture-pi-codex", accountId: "chatgpt-one" },
-    anthropic: { type: "oauth", access: "fixture-pi-claude" },
-  });
-  await json(path.join(home, ".claude", ".credentials.json"), {
-    claudeAiOauth: { accessToken: "fixture-claude" },
-  });
-  const dbPath = path.join(home, ".omp", "agent", "agent.db");
-  await mkdir(path.dirname(dbPath), { recursive: true });
-  const { DatabaseSync } = await import("node:sqlite");
-  const db = new DatabaseSync(dbPath);
-  db.exec(
-    "CREATE TABLE auth_credentials (id INTEGER PRIMARY KEY, provider TEXT, credential_type TEXT, data TEXT, disabled_cause TEXT)",
-  );
-  const insert = db.prepare("INSERT INTO auth_credentials VALUES (?, ?, 'oauth', ?, NULL)");
-  insert.run(
-    1,
-    "openai-codex",
-    JSON.stringify({
-      access: "fixture-omp-codex",
-      accountId: "chatgpt-one",
-      expires: Date.now() + 60_000,
-    }),
-  );
-  insert.run(
-    2,
-    "anthropic",
-    JSON.stringify({ access: "fixture-omp-claude", expires: Date.now() + 60_000 }),
-  );
-  db.close();
-  for (const source of ["codex", "claude"]) {
-    const directory = path.join(plugins, `${source}-usage-source`);
-    await cp(path.join(resolveBuiltinPluginsRoot(), `${source}-usage-source`), directory, {
-      recursive: true,
+    const piPath = path.join(home, ".pi", "agent", "auth.json");
+    await json(piPath, {
+      "openai-codex": { type: "oauth", access: "fixture-pi-codex", accountId: "chatgpt-one" },
+      anthropic: { type: "oauth", access: "fixture-pi-claude" },
     });
-    // Inject home/env/HTTP at the source boundary; compile and register the real readers.
-    await writeFile(
-      path.join(directory, "index.server.ts"),
-      `
+    await json(path.join(home, ".claude", ".credentials.json"), {
+      claudeAiOauth: { accessToken: "fixture-claude" },
+    });
+    const dbPath = path.join(home, ".omp", "agent", "agent.db");
+    await mkdir(path.dirname(dbPath), { recursive: true });
+    const { DatabaseSync } = await import("node:sqlite");
+    const db = new DatabaseSync(dbPath);
+    db.exec(
+      "CREATE TABLE auth_credentials (id INTEGER PRIMARY KEY, provider TEXT, credential_type TEXT, data TEXT, disabled_cause TEXT)",
+    );
+    const insert = db.prepare("INSERT INTO auth_credentials VALUES (?, ?, 'oauth', ?, NULL)");
+    insert.run(
+      1,
+      "openai-codex",
+      JSON.stringify({
+        access: "fixture-omp-codex",
+        accountId: "chatgpt-one",
+        expires: Date.now() + 60_000,
+      }),
+    );
+    insert.run(
+      2,
+      "anthropic",
+      JSON.stringify({ access: "fixture-omp-claude", expires: Date.now() + 60_000 }),
+    );
+    db.close();
+    for (const source of ["codex", "claude"]) {
+      const directory = path.join(plugins, `${source}-usage-source`);
+      await cp(path.join(resolveBuiltinPluginsRoot(), `${source}-usage-source`), directory, {
+        recursive: true,
+      });
+      // Inject home/env/HTTP at the source boundary; compile and register the real readers.
+      await writeFile(
+        path.join(directory, "index.server.ts"),
+        `
 import { inputSchema } from './shared/input.js';
 import { discover, fetchUsage } from './server/usage.js';
 const lookup = { home: ${JSON.stringify(home)}, env: ${JSON.stringify(env)}, platform: 'linux' };
 async function fetchApi(url, init) {
   const token = new Headers(init.headers).get('Authorization');
+  if (token === 'Bearer fixture-revoked') return new Response(null, { status: 401 });
   if (String(url).endsWith('/profile')) {
     const second = token === 'Bearer fixture-pi-claude';
     return new Response(JSON.stringify({ account: { uuid: second ? 'claude-two' : 'claude-one' }, organization: { uuid: second ? 'org-two' : 'org-one' } }));
   }
-  if (token === 'Bearer fixture-revoked') return new Response(null, { status: 401 });
   const used = { 'Bearer fixture-codex': 11, 'Bearer fixture-opencode': 22, 'Bearer fixture-pi-codex': 33, 'Bearer fixture-omp-codex': 44, 'Bearer fixture-omp-claude': 66, 'Bearer fixture-pi-claude': 77 }[token] || 55;
   return new Response(JSON.stringify({ rate_limit: { primary_window: { used_percent: used } }, five_hour: { utilization: used } }));
 }
@@ -235,14 +241,16 @@ export default function contribute(server) {
   return () => {};
 }
 `,
-    );
-  }
-  const daemon = await createTestClisbotDaemon({
-    pluginsEnabled: false,
-    builtinPlugins: new BuiltinPluginLoader(plugins, ["codex-usage-source", "claude-usage-source"]),
-  });
-  const client = new DaemonClient({ url: `ws://127.0.0.1:${daemon.port}/ws` });
-  try {
+      );
+    }
+    daemon = await createTestClisbotDaemon({
+      pluginsEnabled: false,
+      builtinPlugins: new BuiltinPluginLoader(plugins, [
+        "codex-usage-source",
+        "claude-usage-source",
+      ]),
+    });
+    client = new DaemonClient({ url: `ws://127.0.0.1:${daemon.port}/ws` });
     await client.connect();
     const first = (await client.listUsageReports()).reports;
     expect(first.map((entry) => entry.id).sort()).toEqual([
@@ -258,6 +266,8 @@ export default function contribute(server) {
     await json(path.join(home, ".claude", ".credentials.json"), {
       claudeAiOauth: { accessToken: "fixture-revoked" },
     });
+    // Clear Claude's per-account pacing cache so the fallback refresh actually measures OMP.
+    await rm(usageCacheDir, { recursive: true, force: true });
     const claudeFallback = (
       await client.listUsageReports({
         reportIds: ["claude:claude-one.org-one"],
@@ -285,8 +295,10 @@ export default function contribute(server) {
     await codexToken("fixture-codex");
     expect((await refresh())?.report.windows[0]?.usedPct).toBe(11);
   } finally {
-    await client.close();
-    await daemon.close();
+    if (previousCacheDir === undefined) delete process.env.CLISBOT_CLAUDE_USAGE_CACHE_DIR;
+    else process.env.CLISBOT_CLAUDE_USAGE_CACHE_DIR = previousCacheDir;
+    await client?.close();
+    await daemon?.close();
     await rm(root, { recursive: true, force: true });
   }
 }, 60_000);
@@ -395,6 +407,7 @@ dns.lookup = function(host, ...args) {
             OPENROUTER_API_KEY: "fixture-openrouter",
             OPENROUTER_MANAGEMENT_KEY: "fixture-openrouter-management",
             CLAUDE_CONFIG_DIR: path.join(root, ".claude"),
+            CLISBOT_CLAUDE_USAGE_CACHE_DIR: path.join(root, "usage-cache"),
             NODE_OPTIONS: `--require=${JSON.stringify(guard.replaceAll("\\", "/"))}`,
             https_proxy: `http://127.0.0.1:${address.port}`,
             no_proxy: "",

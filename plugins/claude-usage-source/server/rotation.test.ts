@@ -32,10 +32,13 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
-function useAccount(name: string): void {
+function useAccount(
+  name: string,
+  plan: { subscriptionType?: string; rateLimitTier?: string } = { subscriptionType: "max" },
+): void {
   writeFileSync(
     join(claudeHome, ".credentials.json"),
-    JSON.stringify({ claudeAiOauth: { accessToken: `token-${name}`, subscriptionType: "max" } }),
+    JSON.stringify({ claudeAiOauth: { accessToken: `token-${name}`, ...plan } }),
   );
 }
 
@@ -86,16 +89,19 @@ async function onlyAccount(api: typeof fetch) {
 describe("a login whose credentials a tool swaps between accounts", () => {
   it("keeps showing the card's own account, marked, instead of the new account's numbers", async () => {
     const { api, calls } = claudeApi((token) => json(usageBody(token === "alice" ? 12 : 88)));
-    useAccount("alice");
+    useAccount("alice", { subscriptionType: "pro", rateLimitTier: "default_1x" });
     const alice = await onlyAccount(api);
     expect(alice).toMatchObject({ key: "alice-account.alice-org", label: "alice@example.test" });
-    expect(fiveHourPct(await fetchUsage(alice.input as UsageInput, api, lookup()))).toBe(12);
+    const initial = await fetchUsage(alice.input as UsageInput, api, lookup());
+    expect(fiveHourPct(initial)).toBe(12);
+    expect(initial).toMatchObject({ planLabel: "Pro 1x" });
 
-    useAccount("bob");
+    useAccount("bob", { subscriptionType: "max", rateLimitTier: "default_claude_max_20x" });
     now += 60_000;
     const report = await fetchUsage(alice.input as UsageInput, api, lookup());
     expect(fiveHourPct(report)).toBe(12);
     expect(report).toMatchObject({
+      planLabel: "Pro 1x",
       observedAt: "2026-12-04T08:00:00.000Z",
       details: [
         {
@@ -110,7 +116,9 @@ describe("a login whose credentials a tool swaps between accounts", () => {
 
     const bob = await onlyAccount(api);
     expect(bob).toMatchObject({ key: "bob-account.bob-org", label: "bob@example.test" });
-    expect(fiveHourPct(await fetchUsage(bob.input as UsageInput, api, lookup()))).toBe(88);
+    const bobReport = await fetchUsage(bob.input as UsageInput, api, lookup());
+    expect(fiveHourPct(bobReport)).toBe(88);
+    expect(bobReport).toMatchObject({ planLabel: "Max 20x" });
   });
 
   it("says the login switched when the card's account has no reading to show", async () => {

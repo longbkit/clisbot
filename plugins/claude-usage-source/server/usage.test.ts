@@ -247,7 +247,6 @@ describe("usage bars escalate as they fill", () => {
 
   function claudeAt(utilization: number) {
     writeClaudeCredentials(claudeHome, "at_valid");
-    process.env["CLAUDE_CONFIG_DIR"] = claudeHome;
     return fetchUsage(
       credentialInput(claudeHome),
       mockFetch(
@@ -303,7 +302,6 @@ describe("Claude usage source scoped weekly limits", () => {
 
   function claudeProvider(body: unknown) {
     writeClaudeCredentials(claudeHome, "at_valid");
-    process.env["CLAUDE_CONFIG_DIR"] = claudeHome;
     const fetchApi = mockFetch(
       new Map([["https://api.anthropic.com/api/oauth/usage", () => jsonResponse(body)]]),
     );
@@ -486,7 +484,6 @@ describe("Claude usage source scoped limit reconciliation", () => {
   async function windowsFor(body: Record<string, unknown>) {
     // A fresh token per call: the shared cache would otherwise answer from the first reading.
     writeClaudeCredentials(claudeHome, `at_valid_${tokenSequence++}`);
-    process.env["CLAUDE_CONFIG_DIR"] = claudeHome;
     const usage = await fetchUsage(
       credentialInput(claudeHome),
       mockFetch(new Map([["https://api.anthropic.com/api/oauth/usage", () => jsonResponse(body)]])),
@@ -676,7 +673,7 @@ it("discovery uses the credential token profile instead of stale Claude config",
             organization: { uuid: "token-org" },
           }),
         Date.now,
-        { home: directory, claudeHome: directory },
+        { home: directory, claudeHome: directory, env: {}, platform: "linux" as const },
       ),
     ).toEqual({
       key: "token-account.token-org",
@@ -741,7 +738,7 @@ it("identifies the same credential route that fetch uses when oauthAccount is ab
         });
       },
       Date.now,
-      { claudeHome: directory, home: directory },
+      { claudeHome: directory, home: directory, env: {}, platform: "linux" as const },
     );
     expect(profileRequested).toBe(true);
     expect(account).toEqual({ key: "account-uuid.org-uuid", label: "owner@example.test" });
@@ -825,7 +822,7 @@ it("discovery and fetch share the explicit Claude credential route", async () =>
   const directory = mkdtempSync(join(tmpdir(), "claude-home-identity-"));
   try {
     writeClaudeCredentials(directory, "home-fixture-token");
-    const lookup = { claudeHome: directory, home: directory };
+    const lookup = { claudeHome: directory, home: directory, env: {}, platform: "linux" as const };
     let usageRequested = false;
     await fetchUsage(
       credentialInput(directory),
@@ -867,7 +864,7 @@ function tokenLookup(accessToken: string) {
   const directory = mkdtempSync(join(tmpdir(), "claude-profile-token-"));
   tokenDirectories.push(directory);
   writeClaudeCredentials(directory, accessToken);
-  return { claudeHome: directory, home: directory };
+  return { claudeHome: directory, home: directory, env: {}, platform: "linux" as const };
 }
 
 it("discovers a Pi OAuth login independently of the CLI login", async () => {
@@ -938,7 +935,7 @@ async function accountFor(
   input: UsageInput,
   fetchApi: typeof fetch,
   now: () => number,
-  lookup: Parameters<typeof discover>[0] = {},
+  lookup: Parameters<typeof discover>[1] = {},
 ) {
   const accounts = await discover({ kind: "global" }, { ...lookup, now }, fetchApi);
   const account = accounts.find((candidate) =>
