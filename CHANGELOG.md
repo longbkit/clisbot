@@ -1,6 +1,6 @@
 # Changelog
 
-## 2.2.6-beta.1 - 2026-11-28
+## 2.2.6 - 2026-12-09
 
 - **Switch providers mid-chat.** Take your Bot or Work conversation to another provider and review the new session’s permissions before switching.
 - **Background work.** See and stop supported agents’ background tasks and heartbeats from the chat. ([#6220](https://github.com/getpaseo/paseo/pull/6220) by [@fxlelouarn](https://github.com/fxlelouarn)) ([#10097](https://github.com/getpaseo/paseo/pull/10097))
@@ -9,22 +9,28 @@
 
 ### Added
 
-- Browse and manage plugins from the in-app gallery. ([#9752](https://github.com/getpaseo/paseo/pull/9752))
-- Start a workspace in an existing Git worktree. ([#10190](https://github.com/getpaseo/paseo/pull/10190))
+- Browse and manage plugins from the in-app gallery ([#9752](https://github.com/getpaseo/paseo/pull/9752))
+- Start a workspace in an existing Git worktree ([#10190](https://github.com/getpaseo/paseo/pull/10190))
 
 ### Changed
 
-- Choose how tool calls appear in a chat, including a summary of the latest call.
-- New Hosts start with browser tools disabled. Saved Host and Project preferences still apply.
+- Choose how tool calls appear in a chat, including a summary of the latest call
+- New Hosts start with browser tools disabled, while saved Host and Project preferences still apply
+- Coalesced rapid Git workspace-watch updates per client to reduce daemon CPU spikes across multi-repo Hosts ([#90](https://github.com/longbkit/clisbot/pull/90) by [@longbkit](https://github.com/longbkit))
 
 ### Fixed
 
-- Start a fresh Bot session directly from the chat menu or by pressing Enter on `/new`. Tab completes the command and keeps the draft open.
-- Fork long conversations with an excerpt that marks omitted history and retains both ends of large messages when space permits.
-- Keep the selected Claude model across turns and show when Claude reports a fallback.
-- Show Host names on Work session rows when multiple Hosts are selected and Show Host is enabled.
-- Queue channel follow-ups when the Host cannot steer the current turn. ([#79](https://github.com/longbkit/clisbot/pull/79) by [@longbkit](https://github.com/longbkit))
-- Retry transient Hub database timeouts when processing channel messages. ([#82](https://github.com/longbkit/clisbot/pull/82) by [@longbkit](https://github.com/longbkit))
+- Fixed agent creation failing when an older Hub sends unrecognized legacy provider options ([#89](https://github.com/longbkit/clisbot/pull/89) by [@longbkit](https://github.com/longbkit))
+- Fixed background browser tabs, VPN resumes, and Desktop OAuth refreshes disconnecting unnecessarily by extending WebSocket lease, foreground liveness, and access token lifetimes ([#92](https://github.com/longbkit/clisbot/pull/92) by [@longbkit](https://github.com/longbkit))
+- Fixed the Hub Welcome card disappearing when the Hub is unreachable and added bounded retries for transient account load failures ([#91](https://github.com/longbkit/clisbot/pull/91) by [@longbkit](https://github.com/longbkit))
+- Fixed duplicate Claude Usage cards and cross-daemon rate-limit loops when credentials rotate on a Host ([#88](https://github.com/longbkit/clisbot/pull/88) by [@longbkit](https://github.com/longbkit))
+- Fixed inbound channel attachments naming a Hub path instead of transferring files to the agent's Host ([#80](https://github.com/longbkit/clisbot/pull/80) by [@longbkit](https://github.com/longbkit))
+- Queued channel follow-ups when the Host cannot steer the current turn, delivering them once the agent is idle with backoff on repeated refusals ([#79](https://github.com/longbkit/clisbot/pull/79), [#86](https://github.com/longbkit/clisbot/pull/86), [#87](https://github.com/longbkit/clisbot/pull/87) by [@longbkit](https://github.com/longbkit))
+- Retried transient Hub database timeouts and batched channel ingress cleanup ([#82](https://github.com/longbkit/clisbot/pull/82) by [@longbkit](https://github.com/longbkit))
+- Start a fresh Bot session directly from the chat menu or by pressing Enter on `/new`
+- Fork long conversations with an excerpt that marks omitted history and retains both ends of large messages when space permits
+- Keep the selected Claude model across turns and show when Claude reports a fallback
+- Show Host names on Work session rows when multiple Hosts are selected and Show Host is enabled
 
 ## 2.2.5 - 2026-11-14
 
