@@ -73,7 +73,7 @@ export interface ChannelDaemonClientOptions {
   /** Where a Steer's turn is recorded per message (`steer-target.ts`); in memory when absent. */
   steerTargets?: SteerTargetStore;
   /** The account's inbound-media downloads dir: files under it go to the Host (`inbound-files.ts`). */
-  inboundFilesDir?: string;
+  inboundFilesDir?: string | undefined;
   /** Mint the managed-access `accessTicket` for this account's `hello`, called
    * per (re)connect. Returns `undefined` when the daemon is not in `external`
    * mode (trusted session, as today). Built by
@@ -190,7 +190,7 @@ export interface EnrolledChannelDaemonOptions {
   /** Where a Steer's turn is recorded per message (`steer-target.ts`); in memory when absent. */
   steerTargets?: SteerTargetStore;
   /** The account's inbound-media downloads dir: files under it go to the Host (`inbound-files.ts`). */
-  inboundFilesDir?: string;
+  inboundFilesDir?: string | undefined;
   /** This Host's live session channel, or `undefined` while it is away. */
   resolveChannel: () => DaemonSessionChannel | undefined;
   /** Session frames from this Host, across its reconnects. */

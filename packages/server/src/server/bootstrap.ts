@@ -3,6 +3,7 @@ import { createDaemonDeviceAuthority, createDeviceRuntimeAccess } from "./device
 import { fenceQuickChatsFromGit } from "./quick-chats/quick-chat-folders.js";
 import { controlHostLocalWeb, resumeHostLocalServices } from "./hub/local-web.js";
 import { startHostLocalHub } from "./hub/local-start.js";
+import { startChannelFileCleanup } from "./hub/channel-file.js";
 import { localCliEntrypoint } from "./local-cli.js";
 import { readHostTailscale, setUpHostTailscale } from "./network/host-tailscale.js";
 import { createPublishedConnectionOffer } from "./device-access/connection-offer.js";
@@ -1134,6 +1135,10 @@ export async function createClisbotDaemon(
     chatRoot: path.join(config.clisbotHome, "chats"),
     onError: (err, directory) =>
       logger.warn({ err, directory }, "Session draft maintenance failed"),
+  });
+  const stopChannelFileCleanup = startChannelFileCleanup({
+    clisbotHome: config.clisbotHome,
+    onError: (err) => logger.warn({ err }, "Channel file cleanup failed"),
   });
   const sessionStorage = createSessionStorageWiring(config, agentStorage);
   const projectRegistry = new FileBackedProjectRegistry(
@@ -2509,6 +2514,7 @@ export async function createClisbotDaemon(
     const keepTerminals = options?.keepTerminals === true;
     let terminalShutdownError: unknown = null;
     await stopSessionFileMaintenance();
+    await stopChannelFileCleanup();
     stopHubProjectPublishing();
     localCredential = null;
     await deleteLocalCredential(config.clisbotHome);
