@@ -14,6 +14,9 @@ import { CLIENT_CAPS, type ClientCapability } from "@clisbot/protocol/client-cap
 
 export class ConnectionSubscriptions extends OwnedSubscriptions {
   private legacy: LegacySubscriptions | null = null;
+  // The host may create an ID after the caller's deadline. Keep only correlation
+  // metadata, bounded even if the peer never responds. IDs belong to one socket.
+  private readonly expired = new Map<string, SessionOutboundMessage["type"]>();
 
   constructor(
     private readonly connection: OwnedSubscriptionsHost & {
@@ -52,8 +55,38 @@ export class ConnectionSubscriptions extends OwnedSubscriptions {
   }
 
   override disconnected(): void {
+    this.expired.clear();
     super.disconnected();
     this.legacy = null;
+  }
+
+  timedOut(requestId: string, responseType: SessionOutboundMessage["type"]): void {
+    if (this.legacy) return; // Legacy interests already release their own slots on rejection.
+    this.expired.set(requestId, responseType);
+    if (this.expired.size > 128) {
+      const oldest = this.expired.keys().next();
+      if (!oldest.done) this.expired.delete(oldest.value);
+    }
+  }
+
+  consumeLateReply(message: SessionOutboundMessage): boolean {
+    if (!this.expired.size || !("payload" in message)) return false;
+    const payload = message.payload;
+    if (!("requestId" in payload) || typeof payload.requestId !== "string") return false;
+    if (this.expired.get(payload.requestId) !== message.type) return false;
+    this.expired.delete(payload.requestId);
+    if (this.owns(message)) return false;
+    if ("subscriptionId" in payload && typeof payload.subscriptionId === "string") {
+      // Best effort on this connection only. No second deadline or reconnect
+      // for a release acknowledgement after the observer has already failed.
+      void this.connection
+        .send({
+          type: "subscription.release.request",
+          subscriptionId: payload.subscriptionId,
+        })
+        .catch(this.connection.failed);
+    }
+    return true;
   }
 
   observeRequest<T>(
@@ -112,6 +145,7 @@ export class ConnectionSubscriptions extends OwnedSubscriptions {
   }
 
   prepareRequest(message: SessionInboundMessage) {
+    if ("requestId" in message && message.requestId) this.expired.delete(message.requestId);
     return (
       this.legacy?.prepareRequest(message) ?? {
         message,

@@ -3478,6 +3478,7 @@ export class DaemonClient {
         if (query.type === "plugin.rpc.subscribe.request") this.requirePluginSubscriptions();
         const requestId = this.createRequestId(options?.requestId);
         const request = SessionInboundMessageSchema.parse({ ...query, requestId });
+        const source = this.transport;
         try {
           return await this.sendCorrelatedRequest<T, CorrelatedResponsePayload<T>>({
             message: request,
@@ -3498,6 +3499,22 @@ export class DaemonClient {
             },
           });
         } catch (error) {
+          if (error instanceof DaemonConnectionError && error.code === "DAEMON_REQUEST_TIMEOUT") {
+            // Heartbeats own dead-transport recovery. A single slow bootstrap
+            // must not replay all other subscriptions and directory reads.
+            if (this.isConnected && this.transport === source) {
+              this.owned.timedOut(requestId, responseType);
+              this.logger.warn(
+                {
+                  requestType: request.type,
+                  requestId,
+                  timeoutMs: options?.timeout ?? DEFAULT_SESSION_RPC_TIMEOUT_MS,
+                },
+                "Subscription request timed out",
+              );
+            }
+            throw error;
+          }
           resetSource =
             !(error instanceof DaemonRpcError) &&
             !(error instanceof DiffSubscriptionError) &&
@@ -8965,6 +8982,7 @@ export class DaemonClient {
   }
 
   private handleSessionMessage(msg: SessionOutboundMessage): void {
+    if (this.owned.consumeLateReply(msg)) return;
     msg = this.owned.normalize(msg);
     msg = this.legacyProviderOptions()?.normalize(msg) ?? msg;
     const credential =

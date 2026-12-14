@@ -8819,6 +8819,65 @@ test("does not reject a request for an invalid correlated progress event", async
   });
 });
 
+test("isolates a subscription timeout while heartbeats and other subscriptions stay live", async () => {
+  useHeartbeatClock();
+  const mock = createMockTransport();
+  const logger = createMockLogger();
+  const close = vi.spyOn(mock.transport, "close");
+  const client = new DaemonClient({
+    url: "ws://test",
+    clientId: "subscription-timeout",
+    logger,
+    transportFactory: () => mock.transport,
+  });
+  clients.push(client);
+  const connected = client.connect();
+  mock.triggerOpen();
+  await connected;
+
+  const live = client.observeTerminals({ cwd: "/live" });
+  const late = client.observeTerminals({ cwd: "/late" });
+  const request = parseSentFrame(mock.sent[0]);
+  const slow = parseSentFrame(mock.sent[1]);
+  const snapshot = (req: Record<string, unknown>, subscriptionId: string) =>
+    wrapSessionMessage({
+      type: "terminals_changed",
+      payload: { requestId: req.requestId, subscriptionId, cwd: req.cwd, terminals: [] },
+    });
+  mock.triggerMessage(snapshot(request, "live"));
+  await live.ready;
+  const update = vi.fn();
+  live.subscribe({ snapshot: () => {}, update });
+  const failure = expect(late.ready).rejects.toMatchObject({ code: "DAEMON_REQUEST_TIMEOUT" });
+  await vi.advanceTimersByTimeAsync(60_001);
+  await failure;
+  expect(close).not.toHaveBeenCalled();
+  expect(client.isConnected).toBe(true);
+  expect(logger.warn).toHaveBeenCalledWith(
+    expect.objectContaining({ requestType: slow.type, requestId: slow.requestId }),
+    expect.stringContaining("Subscription"),
+  );
+  mock.triggerMessage(snapshot(slow, "late"));
+  expect(parseSentFrame(mock.sent.at(-1))).toMatchObject({
+    type: "subscription.release.request",
+    subscriptionId: "late",
+  });
+  const count = mock.sent.length;
+  mock.triggerMessage(snapshot(slow, "late"));
+  expect(mock.sent).toHaveLength(count);
+  mock.triggerMessage(
+    wrapSessionMessage({
+      type: "terminals_changed",
+      payload: { subscriptionId: "live", cwd: "/live", terminals: [] },
+    }),
+  );
+  expect(update).toHaveBeenCalledTimes(1);
+  expect(live.subscriptionId).toBe("live");
+  expect(late.subscriptionId).toBeNull();
+  await vi.advanceTimersByTimeAsync(60_001);
+  expect(close).not.toHaveBeenCalled();
+});
+
 test("sends subscribe/unsubscribe terminals messages", async () => {
   const logger = createMockLogger();
   const mock = createMockTransport();

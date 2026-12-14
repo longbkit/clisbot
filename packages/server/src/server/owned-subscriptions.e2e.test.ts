@@ -225,6 +225,51 @@ test("a pure list reply belongs only to its source socket in a shared logical se
   }
 });
 
+test("bootstrap replies stay on the requesting socket alongside a probe", async () => {
+  const daemon = await createTestClisbotDaemon({ mcpEnabled: false });
+  const peers: SubscriptionPeer[] = [];
+  try {
+    const reader = await SubscriptionPeer.connect(daemon.port, "overlapping-sockets");
+    peers.push(reader);
+    const probe = await SubscriptionPeer.connect(daemon.port, "overlapping-sockets");
+    peers.push(probe);
+    await Promise.all([
+      reader.request({ type: "fetch_workspaces_request", requestId: "workspaces", subscribe: {} }),
+      reader.request({ type: "fetch_agents_request", requestId: "agents", subscribe: {} }),
+      reader.request({
+        type: "session.events.set_subscription.request",
+        requestId: "events",
+        events: ["project.update"],
+      }),
+      reader.request({
+        type: "subscribe_terminals_request",
+        requestId: "terminals",
+        cwd: daemon.staticDir,
+      }),
+      probe.request({ type: "ping", requestId: "probe", clientSentAt: 1 }),
+    ]);
+    await probe.request({ type: "ping", requestId: "barrier", clientSentAt: 2 });
+    const acknowledgements = (peer: SubscriptionPeer) =>
+      peer.frames.flatMap((frame) => {
+        if (frame.type !== "session" || !("payload" in frame.message)) return [];
+        const payload = frame.message.payload;
+        return "requestId" in payload && "subscriptionId" in payload && payload.subscriptionId
+          ? [payload.requestId]
+          : [];
+      });
+    expect(acknowledgements(reader).sort()).toEqual([
+      "agents",
+      "events",
+      "terminals",
+      "workspaces",
+    ]);
+    expect(acknowledgements(probe)).toEqual([]);
+  } finally {
+    for (const peer of peers) peer.close();
+    await daemon.close();
+  }
+});
+
 test("combined filtered agent lists create independent server-owned observations", async () => {
   const daemon = await createTestClisbotDaemon({ mcpEnabled: false });
   const admin = new DaemonClient({ url: `ws://127.0.0.1:${daemon.port}/ws`, appVersion: "0.8.0" });

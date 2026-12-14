@@ -46,6 +46,10 @@ tail cache and Settings → Storage, is [offline cache](offline-cache.md).
 - The window `offline` event verifies live sockets so they report offline promptly and cancels a
   sweep still starting Hosts. An explicit retry (`runProbeCycleNow`, the user's Retry) skips the
   remaining backoff of one Host.
+- A subscription whose initial response times out rejects its own handle. Heartbeats continue
+  to detect dead connections. The client logs the request type, ID and deadline without the query.
+  For the most recent 128 outstanding timeouts on that socket, a late snapshot releases its
+  server ID without replaying the Host's directory reads. Disconnect clears those records.
 - A Host that reconnects asks for its directory with the stored cursors when it advertises
   `directorySync`, so it receives changes, not the whole list. Agent, workspace and project pages
   share three slots across Hosts, so 14 Hosts coming back do not fetch at once; a page that waited

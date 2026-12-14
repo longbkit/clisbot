@@ -451,6 +451,8 @@ test("a timed-out subscription rejects and cannot replay on reconnect", async ()
     const observation = h.client.observeAgents({ timeout: 10 });
     await expect(observation.ready).rejects.toMatchObject({ code: "DAEMON_REQUEST_TIMEOUT" });
     await observation.release();
+    expect(h.client.isConnected).toBe(true);
+    h.disconnect();
     const reconnecting = h.client.connect();
     h.open();
     await reconnecting;

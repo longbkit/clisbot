@@ -1,5 +1,6 @@
 import { expect, test } from "vitest";
 import { OwnedSubscriptions } from "./owned.js";
+import { ConnectionSubscriptions } from "./index.js";
 import type { SessionOutboundMessage } from "@clisbot/protocol/messages";
 
 interface Snapshot {
@@ -146,4 +147,37 @@ test("a late listener after bounded replay overflow gets a fresh snapshot", asyn
   expect(first).toEqual(["old", "fresh"]);
   expect(late).toEqual(["fresh", "update"]);
   await handle.release();
+});
+
+test("expired bootstraps are bounded and scoped to the request, reply type and connection", () => {
+  const sent: unknown[] = [];
+  const subscriptions = new ConnectionSubscriptions({
+    send: async (message) => {
+      sent.push(message);
+    },
+    failed: (error) => {
+      throw error;
+    },
+    release: async () => {
+      throw new Error("unexpected correlated release");
+    },
+  });
+  subscriptions.restore();
+  const late = (requestId: string) =>
+    subscriptions.consumeLateReply({
+      type: "terminals_changed",
+      payload: { requestId, subscriptionId: "late-" + requestId, cwd: "/test", terminals: [] },
+    });
+  for (let i = 0; i < 129; i++) subscriptions.timedOut(String(i), "terminals_changed");
+  expect(late("0")).toBe(false);
+  subscriptions.prepareRequest({ type: "fetch_agents_request", requestId: "1" });
+  expect(late("1")).toBe(false);
+  subscriptions.timedOut("other", "fetch_agents_response");
+  expect(late("other")).toBe(false);
+  expect(late("128")).toBe(true);
+  expect(late("128")).toBe(false);
+  subscriptions.disconnected();
+  subscriptions.restore();
+  expect(late("127")).toBe(false);
+  expect(sent).toEqual([{ type: "subscription.release.request", subscriptionId: "late-128" }]);
 });
