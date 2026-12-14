@@ -109,19 +109,23 @@ it("uses only opted-in Claude profiles globally and keeps session discovery isol
   expect(cards.map((c) => c.label)).toEqual([
     "alice@example.test",
     "bob@example.test",
-    "carol@example.test (active)",
+    "● Active · carol@example.test",
   ]);
   expect(
     await Promise.all(
       cards.map(async (c) => fiveHourPct(await fetchUsage(c.input as UsageInput, api, lookup()))),
     ),
   ).toEqual([0, 100, 10]);
+  const firstLabel = (items: typeof cards) =>
+    items.map((card) => card.label ?? "").sort((a, b) => a.localeCompare(b))[0];
+  expect(firstLabel(cards)).toBe("● Active · carol@example.test");
   select("bob@example.test");
   const next = await global();
+  expect(firstLabel(next)).toBe("● Active · bob@example.test");
   expect(next.map((c) => c.key)).toEqual(cards.map((c) => c.key));
   expect(next.map((c) => c.label)).toEqual([
     "alice@example.test",
-    "bob@example.test (active)",
+    "● Active · bob@example.test",
     "carol@example.test",
   ]);
   const session = await discover(

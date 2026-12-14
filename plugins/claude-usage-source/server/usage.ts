@@ -374,7 +374,9 @@ async function keychainCredentialRecord(
 }
 
 function profileLabel(identity: ClaudeIdentity, active: string | undefined) {
-  return identity.label && identity.label === active ? { label: identity.label + " (active)" } : {};
+  return identity.label && identity.label === active
+    ? { label: "● Active · " + identity.label }
+    : {};
 }
 
 export async function discover(
