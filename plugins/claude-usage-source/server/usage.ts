@@ -12,7 +12,7 @@ import type { UsageInput } from "../shared/input.js";
 import { execFile } from "node:child_process";
 import { existsSync, promises as fs } from "node:fs";
 import { homedir, userInfo } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { promisify } from "node:util";
 import { z } from "zod";
 import {
@@ -373,6 +373,10 @@ async function keychainCredentialRecord(
   return parsed.success ? toCredentialRecord(parsed.data) : null;
 }
 
+function profileLabel(identity: ClaudeIdentity, active: string | undefined) {
+  return identity.label && identity.label === active ? { label: identity.label + " (active)" } : {};
+}
+
 export async function discover(
   scope: UsageScope,
   lookup: ClaudeCredentialLookup = {},
@@ -384,8 +388,11 @@ export async function discover(
       env: scope.env,
       home: scope.env.HOME || scope.env.USERPROFILE || homedir(),
     };
+  const pool = scope.kind === "global" ? await managedProfiles(lookup) : null;
   const candidates =
-    scope.kind === "global" ? await globalRoutes(lookup) : await sessionRoutes(scope, lookup);
+    scope.kind === "global"
+      ? await globalRoutes(lookup, pool?.routes)
+      : await sessionRoutes(scope, lookup);
   const accounts: UsageAccount[] = [];
   for (const input of candidates) {
     const credentials = await resolveClaudeCredentials(input, lookup);
@@ -395,13 +402,24 @@ export async function discover(
     ];
     const provider = input.route.store === "keychain" ? "claude" : input.route.store;
     const login = { harness, providerId: provider, provider };
-    const identity = await identifyLogin(input, credentials, lookup, fetchApi);
+    const profile = pool && input.route.store === "claude" ? dirname(input.route.path) : null;
+    const identity = await identifyLogin(
+      input,
+      credentials,
+      profile ? { ...lookup, claudeHome: profile } : lookup,
+      fetchApi,
+    );
     if (identity === "unidentified") continue;
     accounts.push(
       identity === "unusable"
         ? // Expired or rejected: fetching reports the problem and never returns numbers.
           { key: hashAccountKey(JSON.stringify(input.route)), ...login, input }
-        : { ...identity, ...login, input: { ...input, accountKey: identity.key } },
+        : {
+            ...identity,
+            ...login,
+            ...profileLabel(identity, profile ? pool?.active : undefined),
+            input: { ...input, accountKey: identity.key },
+          },
     );
   }
   return accounts;
@@ -467,9 +485,39 @@ async function claudeRoute(lookup: ClaudeCredentialLookup): Promise<UsageInput> 
     : { route: { store: "claude", path: claudeCredentialPath(lookup) } };
 }
 
-async function globalRoutes(lookup: ClaudeCredentialLookup): Promise<UsageInput[]> {
+// A host explicitly lists the profiles it shares. Never scan unrelated login directories.
+async function managedProfiles(lookup: ClaudeCredentialLookup) {
+  const root = join(dirname(claudeCredentialPath(lookup)), "account-profiles");
+  try {
+    const names = z
+      .array(z.string().regex(/^[a-zA-Z0-9_+.-]+@[a-zA-Z0-9.-]+$/))
+      .min(1)
+      .max(32)
+      .parse(JSON.parse(await fs.readFile(join(root, "usage.json"), "utf8")));
+    const active = await fs
+      .readFile(join(root, "selected.json"), "utf8")
+      .then((raw) => z.object({ active: z.string() }).parse(JSON.parse(raw)).active)
+      .catch(() => undefined);
+    const routes: UsageInput[] = [];
+    for (const name of new Set(names)) {
+      const dir = join(root, name);
+      if (!(await fs.lstat(dir).catch(() => null))?.isDirectory()) continue;
+      const path = join(dir, ".credentials.json");
+      if ((await fs.lstat(path).catch(() => null))?.isFile())
+        routes.push({ route: { store: "claude", path } });
+    }
+    return { routes, active };
+  } catch {
+    return null;
+  }
+}
+
+async function globalRoutes(
+  lookup: ClaudeCredentialLookup,
+  profiles?: UsageInput[],
+): Promise<UsageInput[]> {
   return [
-    await claudeRoute(lookup),
+    ...(profiles ?? [await claudeRoute(lookup)]),
     { route: { store: "pi", path: piAuthPath(lookup) } },
     ...discoverOmp(lookup).map((route) => ({ route })),
   ];

@@ -612,6 +612,8 @@ When the host’s **Check usage** switch is off, the daemon rejects usage reques
 
 The host advertises `usageSetting` only to sessions that can read daemon configuration. Project members can load reports for their allowed providers via `usageSources` without waiting for host settings. The host still enforces **Check usage** on every request.
 
+For a managed Claude pool, opt in by putting a JSON array of shared profile directory names (email addresses, up to 32) in `<Claude config directory>/account-profiles/usage.json`. Host Usage reads these profiles instead of the default Claude login. Each profile owns its own `.credentials.json` and `.claude.json`. The optional `selected.json` in the same parent directory names the active email in `active`. This marks the profile selected for new launches, while agent usage stays scoped to its session. Without the list, discovery is unchanged.
+
 ## Replace sidebar content
 
 The sidebar view slot is global across hosts, while header and footer contributions retain their

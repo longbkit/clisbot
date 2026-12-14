@@ -1,4 +1,4 @@
-import { mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -85,6 +85,58 @@ async function onlyAccount(api: typeof fetch) {
   expect(accounts).toHaveLength(1);
   return accounts[0]!;
 }
+
+it("uses only opted-in Claude profiles globally and keeps session discovery isolated", async () => {
+  const pool = join(claudeHome, "account-profiles");
+  const names = ["alice", "bob", "carol"];
+  useAccount("old");
+  for (const name of [...names, "unlisted"]) {
+    const dir = join(pool, name + "@example.test");
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(
+      join(dir, ".credentials.json"),
+      JSON.stringify({ claudeAiOauth: { accessToken: "token-" + name } }),
+    );
+  }
+  const { api } = claudeApi((token) => json(usageBody([0, 100, 10][names.indexOf(token)]!)));
+  const global = () => discover({ kind: "global" }, lookup(), api);
+  const select = (active: string) =>
+    writeFileSync(join(pool, "selected.json"), JSON.stringify({ active }));
+  select("carol@example.test");
+  expect((await onlyAccount(api)).label).toBe("old@example.test");
+  writeFileSync(join(pool, "usage.json"), JSON.stringify(names.map((n) => n + "@example.test")));
+  const cards = await global();
+  expect(cards.map((c) => c.label)).toEqual([
+    "alice@example.test",
+    "bob@example.test",
+    "carol@example.test (active)",
+  ]);
+  expect(
+    await Promise.all(
+      cards.map(async (c) => fiveHourPct(await fetchUsage(c.input as UsageInput, api, lookup()))),
+    ),
+  ).toEqual([0, 100, 10]);
+  select("bob@example.test");
+  const next = await global();
+  expect(next.map((c) => c.key)).toEqual(cards.map((c) => c.key));
+  expect(next.map((c) => c.label)).toEqual([
+    "alice@example.test",
+    "bob@example.test (active)",
+    "carol@example.test",
+  ]);
+  const session = await discover(
+    {
+      kind: "session",
+      provider: "claude",
+      env: { CLAUDE_CONFIG_DIR: join(pool, "alice@example.test") },
+    },
+    { ...lookup(), claudeHome: undefined },
+    api,
+  );
+  expect(session.map((c) => c.label)).toEqual(["alice@example.test"]);
+  writeFileSync(join(pool, "usage.json"), JSON.stringify(["../old"]));
+  expect((await onlyAccount(api)).label).toBe("old@example.test");
+});
 
 describe("a login whose credentials a tool swaps between accounts", () => {
   it("keeps showing the card's own account, marked, instead of the new account's numbers", async () => {
