@@ -218,6 +218,7 @@ test("Developer adds no Project, even inside one it works in", async () => {
   const inside = path.join(repo.rootPath, "sub");
   await mkdir(inside);
   const developer = open({ permissions: SESSION, projects: { [repo.projectId]: DEVELOPER } });
+  expect(developer.session.canReadDaemonConfig()).toBe(false);
   expect(
     await developer.request({ type: "project.add.request", requestId: "add", cwd: inside }),
   ).toBe("denied");
