@@ -158,10 +158,14 @@ async function deviceOperation(
     return enrollmentToken(devices, localOperator);
   if (path === "/capabilities" && request.method === "GET")
     return deviceCapabilities(request, auth, devices);
-  if (!localOperator && !(await auth.resolveAccount(request)).isInstanceOperator)
-    return Response.json({ error: "instance_operator_required" }, { status: 403 });
-  if (path === "/invitations" && request.method === "POST")
-    return createInvitation(request, devices);
+  const inviting = path === "/invitations" && request.method === "POST";
+  const allowed =
+    localOperator ||
+    (inviting
+      ? await canInviteDevices(request, auth, devices)
+      : (await auth.resolveAccount(request)).isInstanceOperator);
+  if (!allowed) return Response.json({ error: "instance_operator_required" }, { status: 403 });
+  if (inviting) return createInvitation(request, devices);
   if (path === "/setup-grants" && request.method === "POST")
     return createSetupApproval(request, devices);
   if (path === "/devices" && request.method === "GET")
@@ -181,6 +185,22 @@ async function deviceOperation(
   if (path === "/owner-login" && request.method === "POST")
     return attachOwnerLogin(request, devices);
   return deviceMutation(request, path, devices);
+}
+
+/**
+ * On a Hub that requires sign-in an invitation only lets a device reach the sign-in screen, so
+ * organization owners and admins may create one. Elsewhere it grants the device owner authority.
+ */
+async function canInviteDevices(
+  request: Request,
+  auth: AuthServer,
+  devices: HubDeviceAccess,
+): Promise<boolean> {
+  if ((await auth.resolveAccount(request)).isInstanceOperator) return true;
+  if (!(await devices.authority.info()).loginRequired) return false;
+  if ((await devices.setupStatus()) !== "ready") return false;
+  const access = await auth.resolveOrganizationAccess(request).catch(() => undefined);
+  return access?.capabilities.manageResources ?? false;
 }
 
 async function createSetupApproval(request: Request, devices: HubDeviceAccess): Promise<Response> {
@@ -255,6 +275,7 @@ async function deviceCapabilities(
     loginRequired: info.loginRequired,
     accountAuthentication: accountAuthentication(account?.session.id),
     canManageDevices: operator,
+    canInviteDevices: await canInviteDevices(request, auth, devices).catch(() => false),
     canConfigureLogin: operator,
     ...(operator ? { ownerLoginConfigured: await devices.ownerLoginConfigured() } : {}),
     organization: account?.organization ?? null,
