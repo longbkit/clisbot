@@ -247,3 +247,46 @@ test("owner setup claims serialize and token authority never comes from pairing 
     await hub.close();
   }
 }, 60_000);
+
+test("an organization admin can invite a device to a sign-in Hub without operator device rights", async () => {
+  const hub = await testHub({ bootstrap: true });
+  try {
+    const key = createDeviceKey(randomBytes(32));
+    const challenge = await readJson(
+      await hub.auth.handle(
+        jsonRequest(DEVICE + "/login-challenge", { publicKey: key.publicKey, label: "Phone" }),
+      ),
+      loginChallengeSchema,
+    );
+    const login = await hub.auth.handle(
+      hub.request(key, "login:" + challenge.challengeId, LOGIN, "POST", {
+        email: "owner@example.test",
+        password: TEST_PASSWORD,
+      }),
+    );
+    const { credentialId } = credentialSchema.parse(
+      JSON.parse(login.headers.get("x-clisbot-device-credential")!),
+    );
+    const cookie = accountCookie(login);
+    const call = (path: string, method = "GET", data?: unknown) =>
+      hub.auth.handle(hub.request(key, credentialId, DEVICE + path, method, data, cookie));
+    // The first state read selects the account's organization, as the app does after sign-in.
+    const state = "/api/auth/clisbot/state";
+    await hub.auth.handle(hub.request(key, credentialId, state, "GET", undefined, cookie));
+    await hub.runtime.query(`update "user" set is_instance_operator = false`);
+
+    await hub.runtime.query(`update member set role = 'admin'`);
+    expect(await (await call("/capabilities")).json()).toMatchObject({
+      canInviteDevices: true,
+      canManageDevices: false,
+    });
+    expect((await call("/invitations", "POST", {})).status).toBe(200);
+    expect((await call("/devices")).status).toBe(403);
+
+    await hub.runtime.query(`update member set role = 'member'`);
+    expect(await (await call("/capabilities")).json()).toMatchObject({ canInviteDevices: false });
+    expect((await call("/invitations", "POST", {})).status).toBe(403);
+  } finally {
+    await hub.close();
+  }
+}, 60_000);
