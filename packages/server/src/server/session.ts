@@ -6137,7 +6137,14 @@ export class Session {
       await cancelAgentRunCommand(
         { agentManager: this.agentManager, logger: this.sessionLogger },
         agentId,
-      );
+      ).catch(async (error: unknown) => {
+        // A stored agent that has not been loaded since a daemon restart has no run to cancel.
+        const unloaded =
+          !(error instanceof AgentRunCancellationError) &&
+          !this.agentManager.getAgent(agentId) &&
+          (await this.agentStorage.get(agentId));
+        if (!unloaded) throw error;
+      });
       if (requestId) {
         const agent = this.agentManager.getAgent(agentId);
         const payload = agent ? await this.buildAgentPayload(agent) : null;
