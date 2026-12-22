@@ -82,10 +82,13 @@ const sessionMock = vi.hoisted(() => {
     getPermissions = vi.fn(() => this.args.permissions as string[]);
     canUseQuickChat = vi.fn(() => true);
     canStartLocalHub = vi.fn(() => false);
-    canReadDaemonConfig = vi.fn(
+    canManageUsage = vi.fn(
       () =>
         (this.args.resourceAuthorization as { resourceMode?: string } | undefined)?.resourceMode !==
-          "projects" && (this.args.permissions as string[]).includes("daemon.read"),
+          "projects" &&
+        ["daemon.read", "daemon.manage"].every((permission) =>
+          (this.args.permissions as string[]).includes(permission),
+        ),
     );
     canUseConnectedHosts = vi.fn(
       () =>

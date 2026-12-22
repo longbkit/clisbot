@@ -2667,7 +2667,7 @@ export class VoiceAssistantWebSocketServer {
         // COMPAT(relayProtectedSecurity): added in v0.13.0, remove gate after 2027-04-21.
         relayProtectedSecurity: true,
         // Clients wait for daemon config before listing usage when this is advertised.
-        usageSetting: session.canReadDaemonConfig(),
+        usageSetting: session.canManageUsage(),
         usageSources: true,
         providerInstallation: true,
         ownedSubscriptions: true,

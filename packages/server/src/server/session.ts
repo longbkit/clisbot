@@ -2974,11 +2974,12 @@ export class Session {
     return this.authorization.listPermissions();
   }
 
-  public canReadDaemonConfig(): boolean {
+  public canManageUsage(): boolean {
     return (
       !this.resourceAuthorizer.isRestricted() &&
       this.authorization.isLeaseActive() &&
-      this.authorization.allowsPermission("daemon.read")
+      this.authorization.allowsPermission("daemon.read") &&
+      this.authorization.allowsPermission("daemon.manage")
     );
   }
 

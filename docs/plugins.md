@@ -610,7 +610,7 @@ Register a usage source from `index.server.ts` with `server.registerUsageSource(
 
 When the host’s **Check usage** switch is off, the daemon rejects usage requests before discovery, without reading logins or calling vendors. Otherwise, the daemon calls discovery for `usage.list_reports`; the client gates this RPC on `server_info.features.usageSources`. The old `provider.usage.list` RPC maps discovered reports for older clients.
 
-The host advertises `usageSetting` only to sessions that can read daemon configuration. Project members can load reports for their allowed providers via `usageSources` without waiting for host settings. The host still enforces **Check usage** on every request.
+The host advertises `usageSetting` only for active, unrestricted Host sessions with both `daemon.read` and `daemon.manage`. Project members and read-only clients can load reports for their allowed providers via `usageSources` without waiting for host settings. The host still enforces **Check usage** on every request.
 
 For a managed Claude pool, opt in by putting a JSON array of shared profile directory names (email addresses, up to 32) in `<Claude config directory>/account-profiles/usage.json`. Host Usage reads these profiles instead of the default Claude login. Each profile owns its own `.credentials.json` and `.claude.json`. The optional `selected.json` in the same parent directory names the active email in `active`. Usage prefixes the selected profile with `● Active` so it is visible even when the email is truncated. This identifies the profile for new launches. Agent usage stays scoped to its session. Without the list, discovery is unchanged.
 
