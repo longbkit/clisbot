@@ -28,6 +28,7 @@ interface UsageReportsFixtureOptions {
    */
   usageSupported?: boolean | (() => boolean);
   usageSettingSupported?: boolean;
+  readOnlyHost?: boolean;
   /** Released hosts expose provider.usage.list with no source icons. */
   providerUsageListOnly?: boolean;
   /** The host daemon's port; defaults to the E2E daemon. */
@@ -67,6 +68,7 @@ function withUsageSupportFeature(
   enabled: boolean,
   providerUsageListOnly: boolean,
   usageSettingSupported: boolean,
+  readOnlyHost: boolean,
 ): string | null {
   const envelope = parseJson(message) as {
     type?: unknown;
@@ -88,6 +90,7 @@ function withUsageSupportFeature(
       ...envelope.message,
       payload: {
         ...payload,
+        ...(readOnlyHost ? { permissions: ["daemon.read", "workspace.read"] } : {}),
         features: {
           ...features,
           usageSetting: usageSettingSupported ? true : undefined,
@@ -269,6 +272,7 @@ export async function installUsageReportsFixture(
               isUsageSupported(),
               providerUsageListOnly,
               options.usageSettingSupported ?? true,
+              options.readOnlyHost ?? false,
             )
           : null;
       const scope = agentUsageScope(message);

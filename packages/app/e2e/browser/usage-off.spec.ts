@@ -67,3 +67,37 @@ test("older hosts keep usage without a Check usage switch", async ({ page }) => 
   await openUsageOptions(page);
   await expect(page.getByRole("switch", { name: "Check usage", exact: true })).toHaveCount(0);
 });
+
+test("a member on a host advertising global settings still sees reports and only personal options", async ({
+  page,
+}) => {
+  await installUsageReportsFixture(page, {
+    readOnlyHost: true,
+    lists: [() => claudeAndCodexReports()],
+  });
+  await page.setViewportSize({ width: 1440, height: 1000 });
+  await gotoAppShell(page);
+  await openUsageFromIcon(page);
+  await expect(page.getByText("Claude", { exact: true })).toBeVisible();
+  await openUsageOptions(page);
+  await expect(page.getByRole("switch", { name: "Check usage", exact: true })).toHaveCount(0);
+  await expect(page.getByRole("switch", { name: "Summary in sidebar" })).toBeVisible();
+  await expect(page.getByTestId("usage-display-remaining")).toBeVisible();
+});
+
+test("a member can retry when the Host disables usage but cannot enable it", async ({ page }) => {
+  let off = true;
+  await installUsageReportsFixture(page, {
+    usageSettingSupported: false,
+    readOnlyHost: true,
+    lists: [() => (off ? { error: "Usage is off on this host." } : claudeAndCodexReports())],
+  });
+  await page.setViewportSize({ width: 1440, height: 1000 });
+  await gotoAppShell(page);
+  await openUsageFromIcon(page);
+  await expect(page.getByText(/Usage is off on/)).toBeVisible();
+  await expect(page.getByRole("button", { name: "Turn on", exact: true })).toHaveCount(0);
+  off = false;
+  await page.getByRole("button", { name: "Try again", exact: true }).click();
+  await expect(page.getByText("Claude", { exact: true })).toBeVisible();
+});
