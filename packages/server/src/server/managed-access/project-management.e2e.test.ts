@@ -10,6 +10,10 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import pino from "pino";
 import { afterEach, expect, test, vi } from "vitest";
+import {
+  UsageSourceRegistry,
+  type ListUsageReportsOptions,
+} from "../plugins/usage-sources/index.js";
 import { Session, type SessionOptions } from "../session.js";
 import type { SessionOutboundMessage } from "../messages.js";
 import { FileBackedProjectRegistry, FileBackedWorkspaceRegistry } from "../workspace-registry.js";
@@ -61,6 +65,8 @@ async function fixture() {
   /** A real Session admitted the way a Hub ticket would admit it. */
   const open = (grant: {
     permissions: readonly DaemonPermission[];
+    usage?: UsageSourceRegistry;
+    resourceMode?: "daemon" | "projects";
     connectedHosts?: ConnectedHosts;
     projects: Record<string, ProjectPrivilege[]>;
     daemonPrivileges?: ProjectPrivilege[];
@@ -73,7 +79,7 @@ async function fixture() {
       connectedHosts: grant.connectedHosts,
       permissions: grant.permissions,
       resourceAuthorization: {
-        resourceMode: "projects",
+        resourceMode: grant.resourceMode ?? "projects",
         leaseId: "managed-lease",
         leaseExpiresAt: Date.now() + 60_000,
         projects: new Map(
@@ -114,6 +120,12 @@ async function fixture() {
         get: () => ({ mcp: { injectIntoAgents: false }, providers: {} }),
         onChange: () => () => {},
       }),
+      pluginRuntime: grant.usage
+        ? createStub<NonNullable<SessionOptions["pluginRuntime"]>>({
+            listUsageReports: (options: ListUsageReportsOptions) =>
+              grant.usage!.listReports(options),
+          })
+        : undefined,
       providerSnapshotManager: snapshot.manager,
       stt: null,
       tts: null,
@@ -212,12 +224,52 @@ test("Full access on a Host adds Projects only where the folder rules allow, nev
   expect((await projects.list()).map(({ rootPath }) => rootPath)).toContain(allowed);
 });
 
+test("Only a Host administrator can control usage, even with daemon read access", async () => {
+  const { open, addProject } = await fixture();
+  const repo = await addProject("usage");
+  const reader = open({ permissions: SESSION, projects: {}, resourceMode: "daemon" });
+  expect(reader.session.canManageUsage()).toBe(false);
+  const admin = open({ permissions: OWNER_PERMISSIONS, projects: {}, resourceMode: "daemon" });
+  expect(admin.session.canManageUsage()).toBe(true);
+  admin.session.setPermissions(SESSION);
+  expect(admin.session.canManageUsage()).toBe(false);
+  const usage = new UsageSourceRegistry();
+  const fetched: string[] = [];
+  usage.register({
+    id: "test",
+    label: "Test",
+    discover: async () =>
+      ["codex", "claude"].map((providerId) => ({ key: providerId, providerId, input: providerId })),
+    fetch: async (input) => {
+      fetched.push(String(input));
+      return { status: "available", windows: [] };
+    },
+  });
+  const member = open({ usage, permissions: SESSION, projects: { [repo.projectId]: DEVELOPER } });
+  expect(member.session.canManageUsage()).toBe(false);
+  expect(await member.request({ type: "get_daemon_config_request", requestId: "config" })).toBe(
+    "denied",
+  );
+  expect(
+    await member.request({
+      type: "set_daemon_config_request",
+      requestId: "write",
+      config: { usage: { enabled: false } },
+    }),
+  ).toBe("denied");
+  expect(
+    await member.request({ type: "usage.list_reports.request", requestId: "reports" }),
+  ).toMatchObject({ report: { id: "test:codex" } });
+  expect(fetched).toEqual(["codex"]);
+});
+
 test("Developer adds no Project, even inside one it works in", async () => {
   const { addProject, open } = await fixture();
   const repo = await addProject("repo");
   const inside = path.join(repo.rootPath, "sub");
   await mkdir(inside);
   const developer = open({ permissions: SESSION, projects: { [repo.projectId]: DEVELOPER } });
+  expect(developer.session.canManageUsage()).toBe(false);
   expect(
     await developer.request({ type: "project.add.request", requestId: "add", cwd: inside }),
   ).toBe("denied");
