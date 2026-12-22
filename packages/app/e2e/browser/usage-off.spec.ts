@@ -98,6 +98,6 @@ test("a member can retry when the Host disables usage but cannot enable it", asy
   await expect(page.getByText(/Usage is off on/)).toBeVisible();
   await expect(page.getByRole("button", { name: "Turn on", exact: true })).toHaveCount(0);
   off = false;
-  await page.getByRole("button", { name: "Retry", exact: true }).click();
+  await page.getByRole("button", { name: "Try again", exact: true }).click();
   await expect(page.getByText("Claude", { exact: true })).toBeVisible();
 });
