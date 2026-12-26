@@ -50,6 +50,19 @@ export const HOST_TOO_OLD =
   "not sent: update Clisbot on the machine that runs this agent so it can receive channel files";
 
 /**
+ * The most bytes one prompt sends to the Host, across all its files. Staging
+ * runs inside the delivery's dispatch deadline (`CHANNEL_INGRESS_DISPATCH_TIMEOUT_MS`,
+ * 5 minutes) and holds the conversation's lane while it runs; a message may
+ * carry several files each up to the per-file limit, so the total is bounded
+ * too. Files are counted in manifest order, so a retry skips the same ones.
+ */
+export const PROMPT_FILES_MAX_BYTES = 100 * 1024 * 1024;
+
+export const OVER_PROMPT_TOTAL = `not sent: this message's files are over the ${
+  PROMPT_FILES_MAX_BYTES / 1024 / 1024
+} MB the agent can receive at once`;
+
+/**
  * The prompt with every manifest line that names a file in `downloadsDir`
  * pointing at the Host's copy instead. Lines naming anything else are left as
  * written: a sender can type a manifest line, and only the account's own
@@ -64,11 +77,13 @@ export async function stageInboundFiles(
   if (downloadsDir === undefined || !text.includes(" → ")) return text;
   const entries = [...text.matchAll(MANIFEST_ENTRY)];
   let staged = text;
+  const budget = { remainingBytes: PROMPT_FILES_MAX_BYTES };
   for (const [line, entry, hubPath] of entries) {
     if (line === undefined || entry === undefined || hubPath === undefined) continue;
     const local = await downloadedFile(downloadsDir, hubPath);
     if (local === "outside") continue;
-    const target = local === "missing" ? `— ${NOT_ON_HUB}` : await stageOne(local, options);
+    const target =
+      local === "missing" ? `— ${NOT_ON_HUB}` : await stageOne(local, { ...options, budget });
     staged = staged.replace(line, () => `${entry} ${target}`);
   }
   return staged;
@@ -106,13 +121,19 @@ function isInside(root: string, candidate: string): boolean {
 /** `→ <Host path>`, or `— <why it was not sent>`. */
 async function stageOne(
   file: DownloadedFile,
-  options: { agentId: string; host: InboundFileHost },
+  options: {
+    agentId: string;
+    host: InboundFileHost;
+    budget: { remainingBytes: number };
+  },
 ): Promise<string> {
   if (file.size > CHANNEL_FILE_WRITE_MAX_BYTES) {
     const limitMb = CHANNEL_FILE_WRITE_MAX_BYTES / 1024 / 1024;
     return `— not sent: larger than the ${limitMb} MB limit for files sent to the agent`;
   }
   if (!options.host.canWrite) return `— ${HOST_TOO_OLD}`;
+  if (file.size > options.budget.remainingBytes) return `— ${OVER_PROMPT_TOTAL}`;
+  options.budget.remainingBytes -= file.size;
   const fileId = createHash("sha256")
     .update(JSON.stringify([options.agentId, file.path, file.size, file.modifiedMs]))
     .digest("hex");

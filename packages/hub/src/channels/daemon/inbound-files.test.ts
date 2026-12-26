@@ -8,6 +8,8 @@ import {
   HOST_TOO_OLD,
   HostRefusedFileError,
   NOT_ON_HUB,
+  OVER_PROMPT_TOTAL,
+  PROMPT_FILES_MAX_BYTES,
   stageInboundFiles,
   type InboundFileHost,
 } from "./inbound-files.js";
@@ -196,5 +198,43 @@ describe("an inbound attachment staged for the Agent's Host", () => {
       }),
       /timed out/,
     );
+  });
+
+  it("sends no more than the per-prompt total, skipping the same files on a retry", async () => {
+    const mb = 1024 * 1024;
+    const sizes = [60 * mb, 50 * mb, 30 * mb];
+    const files = await Promise.all(
+      sizes.map(async (size, i) => {
+        const file = join(downloads, `8-${i + 1}-big-${i + 1}.bin`);
+        await writeFile(file, "");
+        await truncate(file, size);
+        return file;
+      }),
+    );
+    // Counts bytes instead of keeping them: 90 MB is too much to hold in a test.
+    const received = new Map<string, number>();
+    const host: InboundFileHost = {
+      canWrite: true,
+      write: async (chunk) => {
+        const bytes = chunk.offset + Buffer.from(chunk.data, "base64").length;
+        received.set(chunk.fileId, bytes);
+        return {
+          receivedBytes: bytes,
+          path: bytes === chunk.size ? `/host/${chunk.fileId}` : null,
+        };
+      },
+    };
+    const text = files
+      .map((file, i) => line(i + 1, `big-${i + 1}.bin`, sizes[i]!, file))
+      .join("\n");
+    const options = { agentId: "agent", downloadsDir: downloads, host };
+    const staged = await stageInboundFiles(text, options);
+    const lines = staged.split("\n");
+    assert.match(lines[0]!, /→ \/host\//);
+    assert.equal(lines[1], `2. big-2.bin (document, ${sizes[1]} bytes) — ${OVER_PROMPT_TOTAL}`);
+    assert.match(lines[2]!, /→ \/host\//);
+    assert.deepEqual([...received.values()], [sizes[0], sizes[2]]);
+    assert.ok(sizes[0]! + sizes[2]! <= PROMPT_FILES_MAX_BYTES);
+    assert.equal(await stageInboundFiles(text, options), staged, "a retry is the same request");
   });
 });

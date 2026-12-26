@@ -1,6 +1,16 @@
 import { createHash } from "node:crypto";
 import { constants } from "node:fs";
-import { mkdir, open, rename, stat as statPath, writeFile } from "node:fs/promises";
+import {
+  lstat,
+  mkdir,
+  open,
+  readdir,
+  rename,
+  rm,
+  stat as statPath,
+  utimes,
+  writeFile,
+} from "node:fs/promises";
 import path from "node:path";
 import {
   CHANNEL_FILE_WRITE_CHUNK_BYTES,
@@ -80,21 +90,25 @@ export function writeChannelFileChunk(
   clisbotHome: string,
   chunk: ChannelFileWriteChunk,
 ): Promise<{ receivedBytes: number; path: string | null }> {
-  const previous = channelFileWrites.get(chunk.fileId) ?? Promise.resolve();
-  const current = previous.then(() => writeChunk(clisbotHome, chunk));
+  return oneAtATime(chunk.fileId, () => writeChunk(clisbotHome, chunk));
+}
+
+/** The last task queued per `fileId`: two attempts at one file never interleave
+ * their chunks, and cleanup never removes a file while it is being written. */
+const fileTasks = new Map<string, Promise<void>>();
+
+function oneAtATime<T>(fileId: string, task: () => Promise<T>): Promise<T> {
+  const current = (fileTasks.get(fileId) ?? Promise.resolve()).then(task);
   const settled = current.then(
     () => undefined,
     () => undefined,
   );
-  channelFileWrites.set(chunk.fileId, settled);
+  fileTasks.set(fileId, settled);
   void settled.finally(() => {
-    if (channelFileWrites.get(chunk.fileId) === settled) channelFileWrites.delete(chunk.fileId);
+    if (fileTasks.get(fileId) === settled) fileTasks.delete(fileId);
   });
   return current;
 }
-
-/** The last write queued per `fileId`, so two attempts never interleave their chunks. */
-const channelFileWrites = new Map<string, Promise<void>>();
 
 async function writeChunk(
   clisbotHome: string,
@@ -110,10 +124,19 @@ async function writeChunk(
   const directory = path.join(channelUploads, chunk.fileId);
   const finalPath = path.join(directory, sanitizeFileName(chunk.fileName));
   const finished = await sizeOf(finalPath);
-  if (finished === chunk.size) return { receivedBytes: chunk.size, path: finalPath };
+  if (finished === chunk.size) {
+    // Sent again (a retry, or the message rendered again as context): still in
+    // use, so its age for cleanup starts over.
+    await touch(directory).catch(() => undefined);
+    return { receivedBytes: chunk.size, path: finalPath };
+  }
   const partPath = path.join(channelUploads, `${chunk.fileId}.part`);
-  if (chunk.offset === 0) await mkdir(directory, { recursive: true });
-  else if ((await sizeOf(partPath)) !== chunk.offset)
+  if (chunk.offset === 0) {
+    await mkdir(directory, { recursive: true });
+    // An attempt that left the directory behind may be old: cleanup must not
+    // remove it while this one writes.
+    await touch(directory);
+  } else if ((await sizeOf(partPath)) !== chunk.offset)
     throw new Error("Channel file chunk out of order; send the file again from the start");
   await writeFile(partPath, bytes, { flag: chunk.offset === 0 ? "w" : "a" });
   const receivedBytes = chunk.offset + bytes.length;
@@ -122,7 +145,76 @@ async function writeChunk(
   return { receivedBytes, path: finalPath };
 }
 
+function touch(file: string): Promise<void> {
+  const now = new Date();
+  return utimes(file, now, now);
+}
+
 async function sizeOf(file: string): Promise<number | undefined> {
   const found = await statPath(file).catch(() => undefined);
   return found?.isFile() ? found.size : undefined;
+}
+
+/** How long a channel file is kept after it was last sent to the Host. */
+export const CHANNEL_FILE_RETENTION_MS = 7 * 24 * 60 * 60 * 1000;
+
+const CHANNEL_FILE_ENTRY = /^([a-f0-9]{64})(\.part)?$/;
+
+/**
+ * Remove channel files last sent more than `retentionMs` ago, and partial files
+ * abandoned as long. Nothing else tracks them: the Hub only writes, and an
+ * Agent reads a file while its turn runs. Only names this module writes are
+ * touched. Returns how many entries were removed.
+ */
+export async function pruneChannelFiles(
+  clisbotHome: string,
+  options: { now?: number; retentionMs?: number } = {},
+): Promise<number> {
+  const root = path.join(clisbotHome, "uploads", "channel");
+  const names = await readdir(root).catch((error: NodeJS.ErrnoException) => {
+    if (error.code === "ENOENT") return [];
+    throw error;
+  });
+  const cutoff = (options.now ?? Date.now()) - (options.retentionMs ?? CHANNEL_FILE_RETENTION_MS);
+  let removed = 0;
+  for (const name of names) {
+    const fileId = CHANNEL_FILE_ENTRY.exec(name)?.[1];
+    if (fileId === undefined) continue;
+    const entry = path.join(root, name);
+    const expired = await oneAtATime(fileId, async () => {
+      const found = await lstat(entry).catch(() => undefined);
+      if (found === undefined || found.mtimeMs > cutoff) return false;
+      await rm(entry, { recursive: true, force: true });
+      return true;
+    });
+    if (expired) removed += 1;
+  }
+  return removed;
+}
+
+/** Prune channel files now and every `intervalMs` (an hour); the returned stop
+ * waits for a run in progress. */
+export function startChannelFileCleanup(input: {
+  clisbotHome: string;
+  onError: (error: unknown) => void;
+  intervalMs?: number;
+}): () => Promise<void> {
+  let stopped = false;
+  let pending: Promise<void> | undefined;
+  const run = () => {
+    if (stopped || pending) return;
+    pending = pruneChannelFiles(input.clisbotHome)
+      .then(() => undefined, input.onError)
+      .finally(() => {
+        pending = undefined;
+      });
+  };
+  const timer = setInterval(run, input.intervalMs ?? 60 * 60 * 1000);
+  timer.unref();
+  run();
+  return async () => {
+    stopped = true;
+    clearInterval(timer);
+    await pending;
+  };
 }

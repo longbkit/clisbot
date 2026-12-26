@@ -168,6 +168,19 @@ resolved, are touched: a sender can type a manifest line, and the Hub never
 reads anything else for it. The RPC needs `hub.execute`, and the Host writes
 only under its own uploads dir.
 
+One prompt sends at most `PROMPT_FILES_MAX_BYTES` (100 MB) across all its
+files; the next files that do not fit say so on their line. Staging runs inside
+the delivery's 5-minute dispatch deadline and holds the conversation's lane, and
+one message may carry several files of up to 100 MB each. Files count in
+manifest order, so a retry skips the same ones.
+
+The Host keeps a file 7 days after the Hub last sent it, and removes abandoned
+`.part` files after as long (`pruneChannelFiles`, hourly from daemon start). A
+file sent again, by a retry or as context, starts its 7 days over.
+
+`CLISBOT_HUB_CHANNEL_INBOUND_FILES_ENABLED=0` turns the Host write off without a
+new image ([Channel operations][channels-ops]).
+
 ### Outbound files
 
 One tool sends text and files: `message` `send` with upstream's `media`,
@@ -503,3 +516,5 @@ fail. PGlite has one in-process connection and keeps the 12.
 ## What is still open
 
 Claimed nowhere else, so it belongs here rather than in a stale audit: secret redaction, callback authority, and SSRF limits are partial; delivery receipts and a diagnostics command have no operator surface. The goal ledger `docs/audits/2026-09-07-openclaw-channel-port-goal.md` tracks them slice by slice and is the current source of truth for what is done.
+
+[channels-ops]: ../../guides/developer-guide/channels-operations.md#turning-inbound-file-writes-off

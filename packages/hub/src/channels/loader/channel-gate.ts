@@ -26,6 +26,17 @@ export function isChannelsEnabled(environment: EnvLike = process.env): boolean {
   return !isDisabled(environment[CHANNELS_ENABLED_KEY]);
 }
 
+const INBOUND_FILES_ENABLED_KEY = "CLISBOT_HUB_CHANNEL_INBOUND_FILES_ENABLED";
+
+/** True when the Hub writes a message's downloaded files to the Agent's Host
+ * (`channels/daemon/inbound-files.ts`), the default. Off, a prompt keeps the
+ * Hub path its manifest names, as before the Host write existed: readable only
+ * when the Hub and the Host share a filesystem. Read when an account connects
+ * to its Host, so a change applies on the next Hub start. */
+export function isInboundFileStagingEnabled(environment: EnvLike = process.env): boolean {
+  return !isDisabled(environment[INBOUND_FILES_ENABLED_KEY]);
+}
+
 /** Refuse to load a channel vertical when the kill-switch is off. Throws a typed
  * error so a direct `loadChannelVertical` call cannot bypass the gate. The index.ts
  * wiring is expected to consult `isChannelsEnabled` first and never reach the

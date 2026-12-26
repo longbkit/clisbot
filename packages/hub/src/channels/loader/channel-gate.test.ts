@@ -3,7 +3,12 @@
 
 import assert from "node:assert/strict";
 import { describe, it } from "vitest";
-import { assertChannelsEnabled, ChannelsDisabledError, isChannelsEnabled } from "./channel-gate.js";
+import {
+  assertChannelsEnabled,
+  ChannelsDisabledError,
+  isChannelsEnabled,
+  isInboundFileStagingEnabled,
+} from "./channel-gate.js";
 
 const KEY = "CLISBOT_HUB_CHANNELS_ENABLED";
 
@@ -36,5 +41,21 @@ describe("assertChannelsEnabled", () => {
       () => assertChannelsEnabled({ [KEY]: "0" }),
       (error: unknown) => error instanceof ChannelsDisabledError && /disabled/u.test(error.message),
     );
+  });
+});
+
+describe("isInboundFileStagingEnabled", () => {
+  const FILES_KEY = "CLISBOT_HUB_CHANNEL_INBOUND_FILES_ENABLED";
+
+  it("writes files to the Host unless the operator turns it off", () => {
+    assert.equal(isInboundFileStagingEnabled({}), true);
+    assert.equal(isInboundFileStagingEnabled({ [FILES_KEY]: "1" }), true);
+    for (const value of ["0", "false", "no", " OFF "]) {
+      assert.equal(isInboundFileStagingEnabled({ [FILES_KEY]: value }), false, value);
+    }
+  });
+
+  it("does not follow the channel plane's own switch", () => {
+    assert.equal(isInboundFileStagingEnabled({ [KEY]: "0" }), true);
   });
 });
