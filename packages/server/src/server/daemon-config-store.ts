@@ -39,6 +39,7 @@ interface SupportedMutableConfigPatch {
   autoArchiveAfterMerge?: boolean;
   enableTerminalAgentHooks?: boolean;
   idleRuntimeCleanup?: boolean;
+  residency?: MutableDaemonConfig["residency"];
   resumeOnStartup?: boolean;
   resumePrompt?: string;
   appendSystemPrompt?: string;
@@ -263,6 +264,7 @@ const RELOADABLE_PATHS = [
   "daemon.agentProfiles",
   "app.baseUrl",
   "agents.idleRuntimeCleanup",
+  "agents.residency",
   "agents.resumeOnStartup",
   "agents.resumePrompt",
   "agents.providers",
@@ -292,6 +294,7 @@ const PERSISTED_TO_MUTABLE_PATH = new Map<string, string>([
   ["daemon.agentProfiles", "agentProfiles"],
   ["app.baseUrl", "app.baseUrl"],
   ["agents.idleRuntimeCleanup", "idleRuntimeCleanup"],
+  ["agents.residency", "residency"],
   ["agents.resumeOnStartup", "resumeOnStartup"],
   ["agents.resumePrompt", "resumePrompt"],
   ["agents.providers", "providers"],
@@ -355,6 +358,33 @@ function pickManagedAccessPatch(
   return managedAccess?.mode !== undefined ? { managedAccess: { mode: managedAccess.mode } } : {};
 }
 
+/** The idle collectors' settings: the cleanup switch and the `agents.residency` block. */
+function pickIdleCollectionPatch(
+  patch: MutableDaemonConfigPatch,
+): Pick<SupportedMutableConfigPatch, "idleRuntimeCleanup" | "residency"> {
+  return {
+    ...(patch.idleRuntimeCleanup !== undefined
+      ? { idleRuntimeCleanup: patch.idleRuntimeCleanup }
+      : {}),
+    // The block is replaced whole: a field left out returns to its default.
+    ...(patch.residency !== undefined ? { residency: patch.residency } : {}),
+  };
+}
+
+function hasIdleCollectionPatch(patch: SupportedMutableConfigPatch): boolean {
+  return patch.idleRuntimeCleanup !== undefined || patch.residency !== undefined;
+}
+
+function applyIdleCollectionPatch(
+  next: Record<string, unknown>,
+  patch: SupportedMutableConfigPatch,
+): void {
+  if (patch.idleRuntimeCleanup !== undefined) next["idleRuntimeCleanup"] = patch.idleRuntimeCleanup;
+  if (patch.residency === undefined) return;
+  if (Object.keys(patch.residency).length > 0) next["residency"] = patch.residency;
+  else delete next["residency"];
+}
+
 function pickSupportedPatchFields(patch: MutableDaemonConfigPatch): SupportedMutableConfigPatch {
   return {
     ...pickRelayPatch(patch.relay),
@@ -379,9 +409,7 @@ function pickSupportedPatchFields(patch: MutableDaemonConfigPatch): SupportedMut
       : {}),
     ...(patch.resumeOnStartup !== undefined ? { resumeOnStartup: patch.resumeOnStartup } : {}),
     ...(patch.resumePrompt !== undefined ? { resumePrompt: patch.resumePrompt } : {}),
-    ...(patch.idleRuntimeCleanup !== undefined
-      ? { idleRuntimeCleanup: patch.idleRuntimeCleanup }
-      : {}),
+    ...pickIdleCollectionPatch(patch),
     ...(patch.appendSystemPrompt !== undefined
       ? { appendSystemPrompt: patch.appendSystemPrompt }
       : {}),
@@ -516,6 +544,7 @@ export class DaemonConfigStore {
       merged.skills = { selection: parsedPatch.skills.selection };
     }
     if (parsedPatch.plugins !== undefined) merged.plugins = parsedPatch.plugins;
+    if (parsedPatch.residency !== undefined) merged.residency = parsedPatch.residency;
     const next = MutableDaemonConfigSchema.parse(
       omitMetadataGenerationProvidersFromConfig(
         omitProvidersFromConfig(merged, removedProviders),
@@ -817,7 +846,7 @@ function mergeMutableAgentPatch(
     patch.metadataGeneration === undefined &&
     patch.skills === undefined &&
     !hasRestartRecoveryPatch(patch) &&
-    patch.idleRuntimeCleanup === undefined &&
+    !hasIdleCollectionPatch(patch) &&
     removeProviders.length === 0
   ) {
     return persistedAgents;
@@ -851,9 +880,7 @@ function mergeMutableAgentPatch(
   }
 
   Object.assign(next, restartRecoveryPatch(patch));
-  if (patch.idleRuntimeCleanup !== undefined) {
-    next["idleRuntimeCleanup"] = patch.idleRuntimeCleanup;
-  }
+  applyIdleCollectionPatch(next, patch);
 
   return Object.keys(next).length > 0 ? (next as PersistedConfig["agents"]) : undefined;
 }

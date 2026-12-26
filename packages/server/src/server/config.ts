@@ -604,6 +604,7 @@ export type ResolvedDaemonSettings = Pick<
   | "relayRequireProtectedSecurity"
   | "appBaseUrl"
   | "idleRuntimeCleanup"
+  | "agentResidency"
   | "resumeOnStartup"
   | "resumePrompt"
   | "providerCatalogRefreshTimeoutMs"
@@ -729,6 +730,13 @@ function resolveManagedAccessMode(
   return persisted.daemon?.managedAccess?.mode ?? "external";
 }
 
+function resolveAgentResidency(
+  persisted: PersistedConfig,
+): Pick<ResolvedDaemonSettings, "agentResidency"> {
+  const residency = persisted.agents?.residency;
+  return residency ? { agentResidency: residency } : {};
+}
+
 export function resolveReloadableConfig(
   persisted: PersistedConfig,
   options?: ResolveConfigFromPersistedOptions,
@@ -755,6 +763,7 @@ export function resolveReloadableConfig(
     relayRequireProtectedSecurity: relay.requireProtectedSecurity,
     managedAccessMode: resolveManagedAccessMode(persisted),
     idleRuntimeCleanup: persisted.agents?.idleRuntimeCleanup ?? true,
+    ...resolveAgentResidency(persisted),
     ...resolveRestartRecoveryConfig(persisted.agents),
     providerCatalogRefreshTimeoutMs: persisted.agents?.catalogRefreshTimeoutMs,
     metadataGeneration: persisted.agents?.metadataGeneration,

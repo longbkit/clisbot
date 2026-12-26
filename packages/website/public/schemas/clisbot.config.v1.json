@@ -597,6 +597,35 @@
           "minimum": 0,
           "maximum": 2147483647
         },
+        "residency": {
+          "type": "object",
+          "properties": {
+            "idleCloseMinutes": {
+              "anyOf": [
+                {
+                  "type": "number",
+                  "const": 0
+                },
+                {
+                  "type": "integer",
+                  "minimum": 5,
+                  "maximum": 10080
+                }
+              ]
+            },
+            "idleRuntimeCleanupMinutes": {
+              "type": "integer",
+              "minimum": 5,
+              "maximum": 10080
+            },
+            "maxResidentRuntimes": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 1000
+            }
+          },
+          "additionalProperties": false
+        },
         "metadataGeneration": {
           "type": "object",
           "properties": {

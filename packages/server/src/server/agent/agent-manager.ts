@@ -169,11 +169,15 @@ import {
 } from "./background-work/index.js";
 import { withTimeout } from "../../utils/promise-timeout.js";
 import { IdleSessionReaper, type IdleSessionClock } from "./idle-session-reaper.js";
+import { ResidentRuntimeCap } from "./resident-runtimes.js";
+import { startCreateTiming } from "./create-timing.js";
 import { buildSessionConfig, extractAttention } from "../persistence-hooks.js";
 
 const RELOAD_SESSION_CLOSE_TIMEOUT_MS = 3_000;
 const INTERRUPT_SESSION_TIMEOUT_MS = 2_000;
 const TIMELINE_WRITE_STALL_WARNING_MS = 10_000;
+/** One stall warning per agent per this long: under host-wide IO pressure every write stalls. */
+const TIMELINE_WRITE_STALL_REPEAT_MS = 60_000;
 const IMPORTABLE_SESSION_LIST_TIMEOUT_MS = 90_000;
 const STORED_AGENT_CAPABILITIES: AgentCapabilityFlags = {
   supportsStreaming: false,
@@ -1068,6 +1072,11 @@ export class AgentManager {
     return this.durableTimelineStore !== undefined;
   }
   private readonly timelineWriteTails = new Map<string, Promise<void>>();
+  /** Agents whose history writes stalled: when, the last warning, writes stalled since it. */
+  private readonly timelineWriteStalls = new Map<
+    string,
+    { since: number; warnedAt: number; stalledWrites: number }
+  >();
   private readonly timelineWriteErrors = new Map<string, Error>();
   private readonly committedEvents = new CommittedEventOutbox({
     pendingWrite: (agentId) => this.timelineWriteTails.get(agentId),
@@ -1130,6 +1139,9 @@ export class AgentManager {
   private readonly beforeSteerUnavailableFallback?: AgentManagerOptions["beforeSteerUnavailableFallback"];
   private acceptingAgentRegistrations = true;
   private readonly idleSessionReaper: IdleSessionReaper | null;
+  /** The certified-idle close window when the agent's provider sets none (`agents.residency`). */
+  private idleSessionCloseMs = 0;
+  private readonly residentRuntimes: ResidentRuntimeCap;
   private isAgentTimelineViewed: (agentId: string) => boolean = () => false;
   private hasPendingAgentDelivery: (agentId: string) => boolean = () => false;
 
@@ -1193,6 +1205,14 @@ export class AgentManager {
       providerDefinitions: options.providerDefinitions ?? {},
       clients: options.clients ?? {},
     });
+    this.idleSessionCloseMs = options.closeIdleSessionsAfterMs ?? 0;
+    this.residentRuntimes = new ResidentRuntimeCap(
+      {
+        listResident: () => this.listResidentRuntimes(),
+        closeIdle: (agentId) => this.closeIdleSessionForCap(agentId),
+      },
+      this.logger,
+    );
     this.idleSessionReaper = this.startIdleSessionReaper(options);
   }
 
@@ -2091,10 +2111,12 @@ export class AgentManager {
     options: CreateAgentOptions,
   ): Promise<ManagedAgent> {
     const resolvedAgentId = validateAgentId(agentId ?? this.idFactory(), "createAgent");
+    const timing = startCreateTiming();
     return this.trackAgentRegistrationOperation(
-      this.runLifecycleMutation(resolvedAgentId, () =>
-        this.createAgentInternal(config, resolvedAgentId, options),
-      ),
+      this.runLifecycleMutation(resolvedAgentId, () => {
+        timing.mark("laneWait");
+        return this.createAgentInternal(config, resolvedAgentId, options, timing);
+      }),
     );
   }
 
@@ -2156,6 +2178,7 @@ export class AgentManager {
     config: AgentSessionConfig,
     resolvedAgentId: string,
     options: CreateAgentOptions,
+    timing = startCreateTiming(),
   ): Promise<ManagedAgent> {
     this.assertAcceptingAgentRegistrations();
     config = this.withConvertedOptions(config);
@@ -2180,16 +2203,20 @@ export class AgentManager {
       };
       options = { ...options, env: request.env, metadata: request.metadata ?? options.metadata };
     }
+    timing.mark("pluginHook");
     await this.clearAgentStateForCreate(resolvedAgentId, config);
+    timing.mark("clearState");
     const { storedConfig, launchConfig, clisbotToolPolicy } = await this.prepareSessionConfig(
       config,
       resolvedAgentId,
       { env: options?.env },
     );
+    timing.mark("prepareConfig");
     this.requireEnabledProvider(storedConfig.provider);
     const client = await this.requireAvailableClient({
       provider: storedConfig.provider,
     });
+    timing.mark("providerAvailable");
     this.clisbotToolPolicies.set(resolvedAgentId, clisbotToolPolicy);
     const launchContext = await this.buildLaunchContext(
       resolvedAgentId,
@@ -2207,11 +2234,14 @@ export class AgentManager {
         metadata: options.metadata ?? {},
       },
     );
+    timing.mark("launchContext");
     const providerLaunchConfig = this.resolveProviderLaunchConfig(launchConfig, launchContext);
     const createOptions = this.buildCreateSessionOptions(options);
     const launchedOptions = this.launchOptionsFor({ client, own: storedConfig.providerOptions });
+    this.residentRuntimes.enforce(1, "runtime starting");
     const session = await client.createSession(providerLaunchConfig, launchContext, createOptions);
     await this.requireExternalMcpSupport(session, providerLaunchConfig, launchContext);
+    timing.mark("providerSession");
     const agent = await this.registerSession(session, storedConfig, resolvedAgentId, {
       launchedOptions,
       labels: options.labels,
@@ -2222,6 +2252,12 @@ export class AgentManager {
       background: options.background,
       launchEnv: options.env ? { ...options.env } : undefined,
       historyPrimed: true,
+    });
+    timing.mark("register");
+    timing.finish(this.logger, {
+      agentId: resolvedAgentId,
+      provider: storedConfig.provider,
+      residentRuntimes: this.agents.size,
     });
     if (!agent.internal) {
       this.pluginLifecycle?.emit("agent.create.after", {
@@ -2343,6 +2379,7 @@ export class AgentManager {
     );
     const providerLaunchConfig = this.resolveProviderLaunchConfig(launchConfig, launchContext);
     const launchedOptions = this.launchOptionsFor({ client, own: storedConfig.providerOptions });
+    this.residentRuntimes.enforce(1, "runtime starting");
     const session = await client.resumeSession(
       handle,
       providerLaunchConfig,
@@ -2844,8 +2881,7 @@ export class AgentManager {
 
   private startIdleSessionReaper(options: AgentManagerOptions): IdleSessionReaper | null {
     const resolveProviderWindow = options.resolveProviderIdleSessionCloseMs;
-    const defaultWindowMs = options.closeIdleSessionsAfterMs ?? 0;
-    if (defaultWindowMs <= 0 && !resolveProviderWindow) return null;
+    if (this.idleSessionCloseMs <= 0 && !resolveProviderWindow) return null;
     const reaper = new IdleSessionReaper({
       logger: this.logger,
       clock: options.idleSessionClock,
@@ -2854,10 +2890,11 @@ export class AgentManager {
         resolveIdleWindowMs: (agentId) => {
           const provider = this.agents.get(agentId)?.provider;
           const providerWindowMs = provider ? resolveProviderWindow?.(provider) : undefined;
-          return providerWindowMs ?? defaultWindowMs;
+          return providerWindowMs ?? this.idleSessionCloseMs;
         },
         isSessionIdle: (agentId) => this.isSessionIdle(agentId),
         closeIdleSession: (agentId, idleForMs) => this.closeIdleSession(agentId, idleForMs),
+        afterSweep: () => this.residentRuntimes.enforce(0, "sweep"),
       },
     });
     reaper.start();
@@ -2917,6 +2954,38 @@ export class AgentManager {
         "Closed idle agent session; the next prompt or load resumes it",
       );
     });
+  }
+
+  /**
+   * The idle windows and the resident-runtime cap, applied live (`agents.residency`).
+   * `idleCloseMs` is the window for agents whose provider sets none; 0 keeps them resident.
+   */
+  setResidency(residency: { idleCloseMs: number; maxResidentRuntimes: number | undefined }): void {
+    this.idleSessionCloseMs = residency.idleCloseMs;
+    this.residentRuntimes.setLimit(residency.maxResidentRuntimes);
+  }
+
+  /** Live provider runtimes, for the cap: closable only when the idle reaper could close them. */
+  private listResidentRuntimes() {
+    return Array.from(this.agents.values())
+      .filter((agent) => !agent.internal && !this.inFlightAgentCloses.has(agent.id))
+      .map((agent) => ({
+        agentId: agent.id,
+        lastActivityAt: agent.updatedAt.getTime(),
+        closable: Boolean(agent.persistence?.sessionId) && this.isSessionIdle(agent.id),
+      }));
+  }
+
+  private async closeIdleSessionForCap(agentId: string): Promise<boolean> {
+    let closed = false;
+    await this.trackAgentClose(agentId, async () => {
+      // Work may have arrived since the cap chose this agent.
+      if (!this.hasIdleSessionState(agentId)) return;
+      closed = await this.closeAgentRuntime(agentId, {
+        beforeClosure: () => this.hasIdleSessionState(agentId),
+      });
+    });
+    return closed;
   }
 
   /** Returns false when `beforeClosure` declines, which leaves the agent live and untouched. */
@@ -7979,22 +8048,42 @@ export class AgentManager {
   }
 
   // A stalled write holds every later delivery for the agent, and its rows keep their budget
-  // slots; make the stall visible before the pending-event budget overflows.
+  // slots; make the stall visible before the pending-event budget overflows. It is a warning
+  // only: nothing restarts on it. Under host-wide IO pressure every write of every agent
+  // stalls, and one line per write flooded daemon.log, adding IO to a disk already behind; so
+  // an agent warns once a minute with the stalled writes since, and once when it catches up.
   private warnWhenTimelineWriteStalls(agentId: string, write: Promise<void>): void {
     const startedAt = Date.now();
-    const timer = setTimeout(() => {
-      this.logger.warn(
-        {
-          agentId,
-          elapsedMs: Date.now() - startedAt,
-          sessionPendingEvents: pendingSessionEvents.sessionEventCount(agentId),
-        },
-        "Session history write is stalled",
-      );
-    }, TIMELINE_WRITE_STALL_WARNING_MS);
+    const timer = setTimeout(
+      () => this.reportTimelineWriteStall(agentId, startedAt),
+      TIMELINE_WRITE_STALL_WARNING_MS,
+    );
     timer.unref?.();
     const clear = () => clearTimeout(timer);
     void write.then(clear, clear);
+  }
+
+  private reportTimelineWriteStall(agentId: string, startedAt: number): void {
+    const now = Date.now();
+    const stall = this.timelineWriteStalls.get(agentId);
+    if (stall && now - stall.warnedAt < TIMELINE_WRITE_STALL_REPEAT_MS) {
+      stall.stalledWrites += 1;
+      return;
+    }
+    this.timelineWriteStalls.set(agentId, {
+      since: stall?.since ?? startedAt,
+      warnedAt: now,
+      stalledWrites: 0,
+    });
+    this.logger.warn(
+      {
+        agentId,
+        elapsedMs: now - startedAt,
+        stalledWritesSinceLastWarning: stall?.stalledWrites ?? 0,
+        sessionPendingEvents: pendingSessionEvents.sessionEventCount(agentId),
+      },
+      "Session history write is stalled",
+    );
   }
 
   private enqueueTimelineWrite(agentId: string, operation: () => Promise<void>): void {
@@ -8014,7 +8103,16 @@ export class AgentManager {
     const tail = previous ? Promise.all([previous, settled]).then(() => undefined) : settled;
     this.timelineWriteTails.set(agentId, tail);
     const observed = tail.then(() => {
-      if (this.timelineWriteTails.get(agentId) === tail) this.timelineWriteTails.delete(agentId);
+      if (this.timelineWriteTails.get(agentId) !== tail) return undefined;
+      this.timelineWriteTails.delete(agentId);
+      const stall = this.timelineWriteStalls.get(agentId);
+      if (stall) {
+        this.timelineWriteStalls.delete(agentId);
+        this.logger.info(
+          { agentId, stalledMs: Date.now() - stall.since },
+          "Session history writes caught up",
+        );
+      }
       return undefined;
     });
     this.trackBackgroundTask(observed);

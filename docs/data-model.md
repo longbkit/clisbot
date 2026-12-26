@@ -256,8 +256,15 @@ snapshot so a mixed edit can apply its live subset and still name the paths that
     // `extends` (one of the built-ins or `"acp"`) and `label`. See `provider-launch-config.ts`.
     providers: Record<providerId, ProviderOverride>,
     // Idle window for providers that certify idle runtimes (OpenCode, Claude, Codex app-server); default 1800000,
-    // 0 disables; a provider entry's `closeIdleSessionsAfterMs` overrides it. Startup-only.
+    // 0 disables; a provider entry's `closeIdleSessionsAfterMs` overrides it. Startup-only, and
+    // only read while `residency.idleCloseMinutes` is unset.
     closeIdleSessionsAfterMs: number,
+    // Live (Settings or config reload); replaced whole on write. See docs/agent-lifecycle.md.
+    residency?: {
+      idleCloseMinutes?: 0 | number,          // 5–10080; 0 keeps idle agents resident
+      idleRuntimeCleanupMinutes?: number,     // 5–10080; default 60
+      maxResidentRuntimes?: number,           // 1–1000; unset = no cap
+    },
     metadataGeneration: {
       providers: [{ provider, model?, thinkingOptionId? }]
     }

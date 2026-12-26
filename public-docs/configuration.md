@@ -74,7 +74,7 @@ Runtime-safe settings include relay enablement, MCP settings, browser tools, hos
 
 New homes keep relay disabled when you remove `daemon.relay.enabled`. A daemon whose config already omitted this field when it started keeps the legacy relay-enabled behavior for compatibility. Set `daemon.relay.enabled` explicitly when editing an older config.
 
-Idle runtime cleanup, listen addresses, authentication, relay endpoints and TLS, worktree allocation, service-proxy addresses, the bundled web UI, logging, speech, voice, credentials, and local model settings require a restart. Reload applies other valid edits in the same file before reporting those paths.
+`agents.closeIdleSessionsAfterMs`, listen addresses, authentication, relay endpoints and TLS, worktree allocation, service-proxy addresses, the bundled web UI, logging, speech, voice, credentials, and local model settings require a restart. Reload applies other valid edits in the same file before reporting those paths.
 
 Deployment environment variables and legacy supervisor flags remain authoritative. Reload reports a changed file setting under `overrideControlledPaths` when a launch override prevents it from taking effect. This includes startup settings such as listen addresses, passwords, relay endpoints and TLS, service-proxy and web UI settings, logging, speech, and voice configuration. List settings such as hostnames and CORS origins still append across sources, so values from `config.json` continue to apply. Stop and relaunch the deployment without the override to make the file value authoritative.
 
@@ -86,19 +86,34 @@ See [Providers](/docs/providers) for the mental model and [Supported providers](
 
 ## Idle runtimes
 
-Clisbot releases resumable idle agent processes after one hour when its daemon baseline allows
-cleanup and any implemented provider check agrees. Your next prompt resumes the same conversation. Disable this
-for the entire host by turning off **Release idle agents** in **Settings → your host → Agents**, or with:
+Clisbot releases idle agent processes after an hour unless their provider check objects; your next
+prompt resumes the conversation. Turn off **Release idle agents** in **Settings → your host → Agents**,
+or:
 
 ```json
 { "agents": { "idleRuntimeCleanup": false } }
 ```
 
-This setting defaults to `true`. Changes in Settings apply immediately; config-file edits apply
-on config reload. Re-enabling keeps existing idle timestamps. There is no per-agent setting. Providers without a runtime safety check use the same daemon baseline and one-hour idle
-period. Active work, descendants and pending finish notifications prevent cleanup. ACP adapters
-also retain runtimes with running ACP terminals, including silent ones; exited terminals do not
-prevent cleanup. This check does not inspect processes launched internally by the provider.
+To shorten the windows and cap loaded agent processes:
+
+```json
+{
+  "agents": {
+    "residency": {
+      "idleCloseMinutes": 15,
+      "idleRuntimeCleanupMinutes": 30,
+      "maxResidentRuntimes": 30
+    }
+  }
+}
+```
+
+`idleCloseMinutes` (default 30, `0` off) closes agents their provider reports idle;
+`idleRuntimeCleanupMinutes` (default 60) is the hour above. Past `maxResidentRuntimes`, a new agent
+closes the longest-idle ones; working agents are never closed and the new one always starts.
+
+Settings apply immediately, config edits on reload. Active work, descendants, pending finish
+notifications and running ACP terminals prevent cleanup.
 
 ## Worktrees
 

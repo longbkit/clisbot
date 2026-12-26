@@ -30,7 +30,7 @@ interface CollectionResult {
   collected: CollectionEntry[];
   failures: Array<{ agentId: string; error: unknown }>;
 }
-const IDLE_PERIOD_MS = 60 * 60_000;
+export const DEFAULT_IDLE_RUNTIME_PERIOD_MS = 60 * 60_000;
 
 /** Owns idle clocks, baseline eligibility, optional provider vetoes and the sweep lifetime. */
 export function createIdleRuntimeCleanup(options: Options) {
@@ -39,6 +39,7 @@ export function createIdleRuntimeCleanup(options: Options) {
   let stopped = false;
   let enabled = options.enabled;
   let generation = 0;
+  let idlePeriodMs = DEFAULT_IDLE_RUNTIME_PERIOD_MS;
   const isProtected = options.isProtected ?? (() => false);
   const now = options.now ?? Date.now;
 
@@ -99,7 +100,7 @@ export function createIdleRuntimeCleanup(options: Options) {
           runtime.lastActivityAt,
           protectedAt.get(runtime.identity)?.at ?? 0,
         );
-        if (timestamp - idleSince < IDLE_PERIOD_MS) continue;
+        if (timestamp - idleSince < idlePeriodMs) continue;
         const revalidate = () => {
           const currentFamily = familyOf(runtime, options.runtimes());
           return (
@@ -153,6 +154,10 @@ export function createIdleRuntimeCleanup(options: Options) {
   }, 60_000);
   return {
     sweep,
+    /** How long a runtime stays idle before it is collected (`agents.residency`). */
+    setIdlePeriodMs(value: number) {
+      idlePeriodMs = value;
+    },
     setEnabled(value: boolean) {
       if (enabled === value) return;
       enabled = value;

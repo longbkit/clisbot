@@ -11,6 +11,8 @@ export interface IdleSessionHost {
   /** True when nothing is using the agent's runtime and its provider certifies it idle. */
   isSessionIdle(agentId: string): boolean;
   closeIdleSession(agentId: string, idleMs: number): Promise<void>;
+  /** Runs at the end of every sweep. */
+  afterSweep?(): void;
 }
 
 export interface IdleSessionClock {
@@ -90,5 +92,6 @@ export class IdleSessionReaper {
         this.logger.warn({ err: error, agentId }, "Failed to close idle agent session");
       });
     }
+    this.host.afterSweep?.();
   }
 }
