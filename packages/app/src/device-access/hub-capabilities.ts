@@ -8,6 +8,8 @@ const CapabilitiesSchema = z.object({
   loginRequired: z.boolean(),
   accountAuthentication: z.enum(["personal", "required", "signedIn"]),
   canManageDevices: z.boolean(),
+  // COMPAT(canInviteDevices): older Hubs only let operators invite.
+  canInviteDevices: z.boolean().optional(),
   canConfigureLogin: z.boolean(),
   // COMPAT(ownerLoginConfigured): older Hubs omit operator-only setup metadata.
   ownerLoginConfigured: z.boolean().optional(),
