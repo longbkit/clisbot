@@ -17,6 +17,7 @@ import type { compileAutomationDocument } from "../triggers/configuration/workfl
 // (`daemons/registry.ts` validate/launch path: provider, model, modeId,
 // thinkingOptionId, providerOptions) plus the environment's `cwd`.
 
+import { channelReplyMcpServer } from "./channel-reply-endpoint.js";
 import type { CompiledHubBundle, HubBundleFile } from "../config/bundle.js";
 import { compileChannelResource } from "./config/revision-files.js";
 import type {
@@ -321,10 +322,10 @@ export function createChannelAgentSpecResolver(
     return {
       ...config,
       mcpServers: {
-        [CHANNEL_REPLY_MCP_SERVER_NAME]: {
-          type: "http",
-          url: `${options.publicBaseUrl.replace(/\/$/u, "")}/mcp/channel/${capability.token}`,
-        },
+        [CHANNEL_REPLY_MCP_SERVER_NAME]: channelReplyMcpServer(
+          options.publicBaseUrl,
+          capability.token,
+        ),
       },
       toolPolicy: {
         preapproved: [

@@ -36,6 +36,7 @@ import { fileURLToPath } from "node:url";
 import { loadChannelControlPlane, type ChannelControlPlaneSnapshot } from "../control-plane.js";
 import type { CompiledChannelAccount } from "../config/compile.js";
 import { ChannelStore } from "../../db/channels.js";
+import { channelReplyPathTokensAccepted } from "../channel-reply-endpoint.js";
 import { ensureChannelIngressIndexes } from "../../db/channel-ingress-indexes.js";
 import { ChannelReplyCapabilityStore } from "../../db/channel-reply-capabilities.js";
 import type { ChannelIngressQueueRecord } from "../../db/types.js";
@@ -790,6 +791,7 @@ class ChannelSupervisorImpl implements ChannelSupervisor {
     this.channelReplyCapabilities = new ChannelReplyCapabilityRegistry({
       store: new ChannelReplyCapabilityStore(options.databaseRuntime),
       logger: this.logger,
+      acceptLegacyPathTokens: channelReplyPathTokensAccepted(this.env),
     });
     this.retentionSweep = createChannelIngressRetentionSweep({
       store: this.store,

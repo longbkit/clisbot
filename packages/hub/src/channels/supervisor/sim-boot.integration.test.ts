@@ -430,6 +430,7 @@ describe.runIf(ENABLED)("channel plane against simulated platforms", () => {
         body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/list", params: {} }),
       }),
       token,
+      "header",
     );
     const listed = (await response.json()) as { result?: { tools?: { name: string }[] } };
 

@@ -168,6 +168,33 @@ resolved, are touched: a sender can type a manifest line, and the Hub never
 reads anything else for it. The RPC needs `hub.execute`, and the Host writes
 only under its own uploads dir.
 
+### The reply capability
+
+A tool-path Agent reaches the `message` tool at `POST <Hub>/mcp/channel` with its
+capability as `Authorization: Bearer <token>` (`channels/channel-reply-endpoint.ts`).
+The token can post into its conversation and attach Host files until it expires
+(7 days, sliding while used), so it never goes in a URL: proxies and edge access
+logs keep paths, and an access-log index readable without auth held about 836
+`/mcp/channel/<token>` URLs in a week (2026-12-01). Every provider passes the
+`mcpServers` entry's `headers` on, Hosts from 2.2.2 included. The Host reads the
+token from the same header to check a Host-file send (`server/hub/channel-file.ts`).
+
+`/mcp/channel/<token>` still answers for a capability issued before this change,
+because its Agent was created with that URL (`header_only = false` on the row).
+Such a capability no longer slides, so the last one expires one TTL after the
+upgrade; a header-issued token presented in a path is refused like a wrong one.
+`CLISBOT_HUB_CHANNEL_MCP_PATH_TOKENS=off` refuses every path token at once: legacy
+sessions then lose the tool until their next session, and a hybrid Route still
+posts their answers as text. The path route goes after 2027-01-31
+(`COMPAT(channelMcpPathToken)`).
+
+| Hub \ Host  | Host before this change                                                         | Host with it |
+| ----------- | ------------------------------------------------------------------------------- | ------------ |
+| Hub before  | path tokens, as before                                                          | works        |
+| Hub with it | tool and replies work; a Host-file attachment is refused until the Host updates | works        |
+
+Update the Hosts first, then the Hub.
+
 ### Outbound files
 
 One tool sends text and files: `message` `send` with upstream's `media`,

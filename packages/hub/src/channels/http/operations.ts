@@ -1,4 +1,5 @@
 import { AccountFileSchema } from "../config/schema.js";
+import type { ChannelReplyTokenSource } from "../channel-reply-endpoint.js";
 import { telegramOwnerDestination } from "./owner-destination.js";
 import { TRUSTED_REQUEST_ORIGIN_HEADER } from "../../http/request-origin.js";
 import { deployRevision } from "./configuration.js";
@@ -84,7 +85,11 @@ export interface ChannelControlPlaneOps {
   showUser(request: Request, username: string): Promise<Response>;
   addUser(request: Request): Promise<Response>;
   editUser(request: Request, username: string): Promise<Response>;
-  handleChannelReplyMcp(request: Request, token: string): Promise<Response>;
+  handleChannelReplyMcp(
+    request: Request,
+    token: string,
+    source: ChannelReplyTokenSource,
+  ): Promise<Response>;
 }
 
 export interface ChannelControlPlaneOpsOptions {
@@ -241,7 +246,8 @@ export function createChannelControlPlaneOps(
       gate(options, request, (database) =>
         handleEditUser(database, request, username, options.supervisor),
       ),
-    handleChannelReplyMcp: (request, token) => gateChannelReplyMcp(options, request, token),
+    handleChannelReplyMcp: (request, token, source) =>
+      gateChannelReplyMcp(options, request, token, source),
   };
 }
 
@@ -253,6 +259,7 @@ function gateChannelReplyMcp(
   options: ChannelControlPlaneOpsOptions,
   request: Request,
   token: string,
+  source: ChannelReplyTokenSource,
 ): Promise<Response> {
   if (!isChannelsEnabled()) {
     return Promise.resolve(controlPlaneAbsent(request));
@@ -261,7 +268,10 @@ function gateChannelReplyMcp(
     return Promise.resolve(Response.json({ error: "database_unavailable" }, { status: 503 }));
   }
   const server = options.channelReplyServer;
-  if (!authorized(request, options.completionTokenSecret) && server.accepts?.(token) !== true) {
+  if (
+    !authorized(request, options.completionTokenSecret) &&
+    server.accepts?.(token, source) !== true
+  ) {
     return Promise.resolve(
       problem(
         request,
@@ -273,7 +283,7 @@ function gateChannelReplyMcp(
     );
   }
   return server
-    .handle(request, token)
+    .handle(request, token, source)
     .catch((error: unknown) => Promise.resolve(errorResponse(request, error)));
 }
 

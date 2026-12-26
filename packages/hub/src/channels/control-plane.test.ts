@@ -564,9 +564,11 @@ describe("createChannelAgentSpecResolver (E4/E6 tool path)", () => {
       BINDING_REF,
       REPLY_CAPABILITY,
     );
+    // The capability is a bearer credential: in the header, never in a URL an access log keeps.
     assert.deepEqual(channelReplyServerEntry(config), {
       type: "http",
-      url: `https://hub.example.test/base/mcp/channel/${REPLY_CAPABILITY.token}`,
+      url: "https://hub.example.test/base/mcp/channel",
+      headers: { Authorization: `Bearer ${REPLY_CAPABILITY.token}` },
     });
   });
 
@@ -605,7 +607,8 @@ describe("createChannelAgentSpecResolver (E4/E6 tool path)", () => {
     );
     const server = channelReplyServerEntry(config);
     assert.equal(server.type, "http");
-    assert.equal(server.url, `${snapshot.publicBaseUrl}/mcp/channel/${REPLY_CAPABILITY.token}`);
+    assert.equal(server.url, `${snapshot.publicBaseUrl}/mcp/channel`);
+    assert.equal(server.url.includes(REPLY_CAPABILITY.token), false);
     assert.deepEqual(config.toolPolicy, {
       preapproved: [
         {
@@ -650,7 +653,8 @@ describe("createChannelAgentSpecResolver (E4/E6 tool path)", () => {
     );
     assert.equal(config.systemPrompt, "Reply only through the message tool.");
     const url = channelReplyServerEntry(config).url;
-    assert.equal(url.endsWith(`/mcp/channel/${REPLY_CAPABILITY.token}`), true);
+    assert.equal(url.endsWith("/mcp/channel"), true);
+    assert.equal(url.includes(REPLY_CAPABILITY.token), false);
     assert.equal(url.includes(BINDING_REF.externalConversationId), false);
   });
 

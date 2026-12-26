@@ -24,6 +24,7 @@ import { Route as ShellTriggersRouteImport } from './routes/_shell/triggers'
 import { Route as ShellOperatorRouteImport } from './routes/_shell/operator'
 import { Route as ShellCliLoginRouteImport } from './routes/_shell/cli-login'
 import { Route as ShellAppsRouteImport } from './routes/_shell/apps'
+import { Route as McpChannelIndexRouteImport } from './routes/mcp/channel/index'
 import { Route as McpChannelTokenRouteImport } from './routes/mcp/channel/$token'
 import { Route as ApiV1UsersRouteImport } from './routes/api/v1/users'
 import { Route as ApiV1CliAuthorizationsRouteImport } from './routes/api/v1/cli-authorizations'
@@ -141,6 +142,11 @@ const ShellAppsRoute = ShellAppsRouteImport.update({
   id: '/apps',
   path: '/apps',
   getParentRoute: () => ShellRoute,
+} as any)
+const McpChannelIndexRoute = McpChannelIndexRouteImport.update({
+  id: '/mcp/channel/',
+  path: '/mcp/channel/',
+  getParentRoute: () => rootRouteImport,
 } as any)
 const McpChannelTokenRoute = McpChannelTokenRouteImport.update({
   id: '/mcp/channel/$token',
@@ -413,6 +419,7 @@ export interface FileRoutesByFullPath {
   '/api/v1/cli-authorizations': typeof ApiV1CliAuthorizationsRouteWithChildren
   '/api/v1/users': typeof ApiV1UsersRouteWithChildren
   '/mcp/channel/$token': typeof McpChannelTokenRoute
+  '/mcp/channel/': typeof McpChannelIndexRoute
   '/o/$organizationSlug/activity': typeof ShellOOrganizationSlugActivityRoute
   '/o/$organizationSlug/connections': typeof ShellOOrganizationSlugConnectionsRoute
   '/o/$organizationSlug/daemons': typeof ShellOOrganizationSlugDaemonsRoute
@@ -472,6 +479,7 @@ export interface FileRoutesByTo {
   '/api/v1/cli-authorizations': typeof ApiV1CliAuthorizationsRouteWithChildren
   '/api/v1/users': typeof ApiV1UsersRouteWithChildren
   '/mcp/channel/$token': typeof McpChannelTokenRoute
+  '/mcp/channel': typeof McpChannelIndexRoute
   '/o/$organizationSlug/activity': typeof ShellOOrganizationSlugActivityRoute
   '/o/$organizationSlug/connections': typeof ShellOOrganizationSlugConnectionsRoute
   '/o/$organizationSlug/daemons': typeof ShellOOrganizationSlugDaemonsRoute
@@ -531,6 +539,7 @@ export interface FileRoutesById {
   '/api/v1/cli-authorizations': typeof ApiV1CliAuthorizationsRouteWithChildren
   '/api/v1/users': typeof ApiV1UsersRouteWithChildren
   '/mcp/channel/$token': typeof McpChannelTokenRoute
+  '/mcp/channel/': typeof McpChannelIndexRoute
   '/_shell/o/$organizationSlug/activity': typeof ShellOOrganizationSlugActivityRoute
   '/_shell/o/$organizationSlug/connections': typeof ShellOOrganizationSlugConnectionsRoute
   '/_shell/o/$organizationSlug/daemons': typeof ShellOOrganizationSlugDaemonsRoute
@@ -592,6 +601,7 @@ export interface FileRouteTypes {
     | '/api/v1/cli-authorizations'
     | '/api/v1/users'
     | '/mcp/channel/$token'
+    | '/mcp/channel/'
     | '/o/$organizationSlug/activity'
     | '/o/$organizationSlug/connections'
     | '/o/$organizationSlug/daemons'
@@ -651,6 +661,7 @@ export interface FileRouteTypes {
     | '/api/v1/cli-authorizations'
     | '/api/v1/users'
     | '/mcp/channel/$token'
+    | '/mcp/channel'
     | '/o/$organizationSlug/activity'
     | '/o/$organizationSlug/connections'
     | '/o/$organizationSlug/daemons'
@@ -709,6 +720,7 @@ export interface FileRouteTypes {
     | '/api/v1/cli-authorizations'
     | '/api/v1/users'
     | '/mcp/channel/$token'
+    | '/mcp/channel/'
     | '/_shell/o/$organizationSlug/activity'
     | '/_shell/o/$organizationSlug/connections'
     | '/_shell/o/$organizationSlug/daemons'
@@ -765,6 +777,7 @@ export interface RootRouteChildren {
   ApiV1CliAuthorizationsRoute: typeof ApiV1CliAuthorizationsRouteWithChildren
   ApiV1UsersRoute: typeof ApiV1UsersRouteWithChildren
   McpChannelTokenRoute: typeof McpChannelTokenRoute
+  McpChannelIndexRoute: typeof McpChannelIndexRoute
   AgentExecutionsExecutionIdAttachmentsAttachmentIdRoute: typeof AgentExecutionsExecutionIdAttachmentsAttachmentIdRoute
   ApiDaemonsAccessLeasesRefreshRoute: typeof ApiDaemonsAccessLeasesRefreshRoute
   ApiDaemonsAccessLeasesVerifyRoute: typeof ApiDaemonsAccessLeasesVerifyRoute
@@ -888,6 +901,13 @@ declare module '@tanstack/react-router' {
       fullPath: '/apps'
       preLoaderRoute: typeof ShellAppsRouteImport
       parentRoute: typeof ShellRoute
+    }
+    '/mcp/channel/': {
+      id: '/mcp/channel/'
+      path: '/mcp/channel'
+      fullPath: '/mcp/channel/'
+      preLoaderRoute: typeof McpChannelIndexRouteImport
+      parentRoute: typeof rootRouteImport
     }
     '/mcp/channel/$token': {
       id: '/mcp/channel/$token'
@@ -1343,6 +1363,7 @@ const rootRouteChildren: RootRouteChildren = {
   ApiV1CliAuthorizationsRoute: ApiV1CliAuthorizationsRouteWithChildren,
   ApiV1UsersRoute: ApiV1UsersRouteWithChildren,
   McpChannelTokenRoute: McpChannelTokenRoute,
+  McpChannelIndexRoute: McpChannelIndexRoute,
   AgentExecutionsExecutionIdAttachmentsAttachmentIdRoute:
     AgentExecutionsExecutionIdAttachmentsAttachmentIdRoute,
   ApiDaemonsAccessLeasesRefreshRoute: ApiDaemonsAccessLeasesRefreshRoute,

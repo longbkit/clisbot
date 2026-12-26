@@ -5,6 +5,7 @@
 // plus one official-client interop round trip — over a fake ledger + post
 // seam, so no vertical, supervisor, or database is in the loop.
 
+import { channelReplyBearerToken } from "./channel-reply-endpoint.js";
 import assert from "node:assert/strict";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
@@ -748,7 +749,10 @@ describe("channel-reply MCP endpoint", () => {
     const fixture = makeFixture();
     const endpoint = await serve(fixture);
     const client = new Client({ name: "clisbot-hub-channel-reply-test", version: "1.0.0" });
-    const transport = new StreamableHTTPClientTransport(new URL(endpoint.url));
+    // The capability rides the Authorization header, as the Agent's mcpServers entry sends it.
+    const transport = new StreamableHTTPClientTransport(new URL(endpoint.url), {
+      requestInit: { headers: { Authorization: `Bearer ${TOKEN}` } },
+    });
     try {
       // The SDK's getter is typed `string | undefined` while its Transport
       // interface uses an exact-optional `sessionId?: string`; the runtime
@@ -1439,6 +1443,7 @@ function makeFixture(
           body: JSON.stringify({ jsonrpc: "2.0", id, method, ...(params ? { params } : {}) }),
         }),
         requestToken,
+        "header",
       );
       return RpcResponseSchema.parse(await response.json()) as {
         result: unknown;
@@ -1475,7 +1480,7 @@ function capabilityInput(
 
 async function serve(fixture: Fixture) {
   const server = createFetchServer((request) =>
-    fixture.server.handle(request, new URL(request.url).pathname.split("/")[3] ?? ""),
+    fixture.server.handle(request, channelReplyBearerToken(request), "header"),
   );
   await new Promise<void>((resolve, reject) => {
     server.once("error", reject);
@@ -1485,7 +1490,7 @@ async function serve(fixture: Fixture) {
   if (address === null || typeof address === "string") {
     throw new Error("channel-reply fixture did not bind a TCP port");
   }
-  return { server, url: `http://127.0.0.1:${address.port}/mcp/channel/${TOKEN}` };
+  return { server, url: `http://127.0.0.1:${address.port}/mcp/channel` };
 }
 
 async function closeServer(server: import("node:http").Server): Promise<void> {

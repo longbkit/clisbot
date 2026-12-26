@@ -454,6 +454,7 @@ describe("channel control-plane ops", () => {
       const response = await application.operations.handleChannelReplyMcp(
         jsonRequest("/mcp/channel/ref", { method: "POST" }),
         "ref",
+        "header",
       );
       assert.equal(response.status, 404);
       assert.equal(response.headers.get("content-type"), "application/problem+json");
@@ -471,7 +472,11 @@ describe("channel control-plane ops", () => {
         method: "POST",
         headers: { "x-clisbot-client-address": "10.1.2.3" },
       });
-      const response = await application.operations.handleChannelReplyMcp(noLoopback, "ref");
+      const response = await application.operations.handleChannelReplyMcp(
+        noLoopback,
+        "ref",
+        "header",
+      );
       assert.equal(response.status, 503);
       assert.deepEqual(await response.json(), {
         error: "database_unavailable",
@@ -488,7 +493,11 @@ describe("channel control-plane ops", () => {
         method: "POST",
         headers: { "x-clisbot-client-address": "10.1.2.3" },
       });
-      const response = await application.operations.handleChannelReplyMcp(noLoopback, "ref");
+      const response = await application.operations.handleChannelReplyMcp(
+        noLoopback,
+        "ref",
+        "header",
+      );
       assert.equal(response.status, 401);
       assert.equal(response.headers.get("www-authenticate"), "Bearer");
       const body = await response.json();
@@ -504,11 +513,15 @@ describe("channel control-plane ops", () => {
         },
       });
       const response = await application.operations.handleChannelReplyMcp(
-        new Request("http://hub.test/mcp/channel/valid-capability", {
+        new Request("http://hub.test/mcp/channel", {
           method: "POST",
-          headers: { "x-clisbot-client-address": "10.1.2.3" },
+          headers: {
+            "x-clisbot-client-address": "10.1.2.3",
+            authorization: "Bearer valid-capability",
+          },
         }),
         "valid-capability",
+        "header",
       );
       assert.equal(response.status, 200);
     }
@@ -540,6 +553,7 @@ describe("channel control-plane ops", () => {
       const response = await application.operations.handleChannelReplyMcp(
         authorizedLoopback(),
         "ref-1",
+        "header",
       );
       assert.equal(response.status, 200);
       assert.equal(await response.text(), "mcp-ok");
@@ -558,6 +572,7 @@ describe("channel control-plane ops", () => {
       const response = await application.operations.handleChannelReplyMcp(
         authorizedLoopback(),
         "ref-2",
+        "header",
       );
       assert.equal(response.status, 500);
       assert.equal(response.headers.get("content-type"), "application/problem+json");

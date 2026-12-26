@@ -22,9 +22,7 @@ export async function readChannelFileChunk(
     version?: string;
   },
 ): Promise<{ data: string; size: number; version: string }> {
-  const server = config?.mcpServers?.channel_reply;
-  const url = server && "url" in server ? new URL(server.url) : undefined;
-  const token = url?.pathname.match(/^\/mcp\/channel\/([^/]+)$/)?.[1];
+  const token = channelReplyToken(config);
   if (!token || createHash("sha256").update(token).digest("hex") !== request.capabilityHash) {
     throw new Error("Channel file access does not belong to this agent session");
   }
@@ -54,6 +52,24 @@ export async function readChannelFileChunk(
   } finally {
     await file.close();
   }
+}
+
+/**
+ * The channel capability this session was created with. The Hub sends it as
+ * `Authorization: Bearer` on the `channel_reply` MCP server, so it never sits in
+ * a URL an access log keeps. COMPAT(channelMcpPathToken): an agent created by an
+ * older Hub has it as the last segment of `/mcp/channel/<token>`; remove after
+ * 2027-01-31.
+ */
+function channelReplyToken(config: Pick<AgentSessionConfig, "mcpServers"> | undefined) {
+  const server = config?.mcpServers?.channel_reply;
+  if (!server || !("url" in server)) return undefined;
+  const authorization = Object.entries(server.headers ?? {}).find(
+    ([name]) => name.toLowerCase() === "authorization",
+  )?.[1];
+  const bearer = authorization?.match(/^Bearer\s+(\S+)\s*$/iu)?.[1];
+  if (bearer) return bearer;
+  return new URL(server.url).pathname.match(/^\/mcp\/channel\/([^/]+)$/)?.[1];
 }
 
 /** One chunk of an inbound channel attachment, as the Hub sends it. */
