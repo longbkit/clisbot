@@ -73,9 +73,15 @@ For either STT provider, set `features.dictation.stt.language` for dictation and
 
 ### Opt-in TinyASR models (WebAssembly)
 
-Clisbot also supports compact (~31–39 MiB) INT4 Zipformer models from [`dkaraush/tinyasr`](https://github.com/dkaraush/tinyasr) (Apache 2.0) under the same `local` STT provider. They run in Node.js WebAssembly inside the local speech worker, so no Rust compiler or native addon is needed, and the WASM runtime (~880 KiB), Silero VAD, `tinylid` language identifier (~3.9 MiB), and model file are downloaded on demand into `$CLISBOT_HOME/models/local-speech` rather than bundled in the repository.
+Clisbot also supports compact (~30–37 MiB) INT4 Zipformer models from [`dkaraush/tinyasr`](https://github.com/dkaraush/tinyasr) (Apache 2.0) under the same `local` STT provider. They run in Node.js WebAssembly inside the local speech worker, so no Rust compiler or native addon is needed, and the WASM runtime (~860 KiB), [Silero VAD](https://github.com/snakers4/silero-vad) (MIT, ~1.8 MiB), `tinylid` language identifier (~3.7 MiB), and model file are downloaded on demand into `$CLISBOT_HOME/models/local-speech` rather than bundled in the repository.
 
-Available opt-in model IDs include `tinyasr-vi` (Vietnamese, ~35.1 MiB, English code-switching), `tinyasr-en-ru-uk`, `tinyasr-en-es-it-pt`, `tinyasr-fr-de`, `tinyasr-nl-sv-no-da-is-af`, `tinyasr-pl-cs-sk`, `tinyasr-zh`, `tinyasr-ja`, `tinyasr-ko`, `tinyasr-ar`, `tinyasr-hi-mr-ur`, `tinyasr-id-ms`, and `tinyasr-th-lo`. For multi-language TinyASR models, Clisbot passes the configured `language` (normalized from BCP 47 tags such as `vi-VN` → `vi`) and falls back to `tinylid` speech-only detection when no matching language is configured.
+Available opt-in model IDs include `tinyasr-vi` (Vietnamese, ~35.1 MiB, English code-switching), `tinyasr-en-ru-uk`, `tinyasr-en-es-it-pt`, `tinyasr-fr-de`, `tinyasr-nl-sv-no-da-is-af`, `tinyasr-pl-cs-sk`, `tinyasr-zh`, `tinyasr-ja`, `tinyasr-ko`, `tinyasr-ar`, `tinyasr-hi-mr-ur`, `tinyasr-id-ms`, and `tinyasr-th-lo`. For multi-language TinyASR models, Clisbot passes the configured `language` (normalized from BCP 47 tags such as `vi-VN` → `vi`) and falls back to `tinylid` speech-only detection when no matching language is configured. Tags such as `zh-TW` / `zh-HK` / `zh-Hant` pick Traditional Chinese, and `nb` / `nn` pick Norwegian Bokmål / Nynorsk. (Note that upstream reserves `en` for `tinyasr-en-ru-uk`; `tinyasr-en-es-it-pt` exposes `es`, `it`, and `pt`.)
+
+The STT `language` defaults to `en`, which pins `tinyasr-en-ru-uk` (and other models that list English) to English. Set `"language": "auto"` to let `tinylid` pick the language per recording; Parakeet ignores the field, so its behaviour is unchanged.
+
+TinyASR runs batch-only: audio is transcribed once on commit (the model feeds itself 5 s chunks internally and keeps sentence context), so it gives no partial streaming text, and voice mode sends a whole utterance in one commit instead of 15 s slices.
+
+Scope: TinyASR covers **Dictation, Voice Mode, and the local speech CLI**. It does not yet cover converting or transcribing **OGG/OPUS voice notes from messaging channels (Telegram, Zalo, WhatsApp)**.
 
 ```json
 {
@@ -88,10 +94,17 @@ Available opt-in model IDs include `tinyasr-vi` (Vietnamese, ~35.1 MiB, English 
 }
 ```
 
+CLI helpers (run from `packages/server`, or add `--workspace=@clisbot/server` from the repo root):
+
+```bash
+npm run speech:download -- --model tinyasr-vi
+npm run speech:transcribe:local -- a.wav --model tinyasr-vi --language vi
+```
+
 Optional overrides:
 
-- `CLISBOT_TINYASR_WASM_PATH`: path to a local `tinyasr.wasm` binary (skips downloading the WASM runtime).
-- `CLISBOT_TINYASR_BASE_URL`: custom base URL mirroring the `dkaraush/tinyasr` `web/` and `models/` paths.
+- `CLISBOT_TINYASR_WASM_PATH`: absolute path to a local `tinyasr.wasm` binary (skips downloading the WASM runtime).
+- `CLISBOT_TINYASR_BASE_URL`: custom `https:` base URL mirroring the `dkaraush/tinyasr` `web/` and `models/` paths (`http:` only for `localhost` / `127.0.0.1`). Gzipped assets that do not arrive as gzip (for example an HTML error page) are rejected, not installed.
 
 ## OpenAI Voice Option
 

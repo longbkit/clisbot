@@ -18,8 +18,9 @@ import {
   SherpaSileroTurnDetectionProvider,
 } from "./sherpa/silero-vad-provider.js";
 import { getTinyAsrModelPaths } from "./tinyasr/model-downloader.js";
-import { createTinyAsrEngine, type TinyAsrWasmEngine } from "./tinyasr/tinyasr-runtime.js";
-import { TinyAsrSTT } from "./tinyasr/tinyasr-stt.js";
+import { TinyAsrProviderCache } from "./tinyasr/tinyasr-provider-cache.js";
+import { createTinyAsrEngine } from "./tinyasr/tinyasr-runtime.js";
+import type { TinyAsrSTT } from "./tinyasr/tinyasr-stt.js";
 import type {
   LocalSpeechWorkerConfig,
   LocalSpeechWorkerRequest,
@@ -37,8 +38,7 @@ const logger = pino({
 
 const sttEngines = new Map<string, LocalSttEngine>();
 const sttProviders = new Map<string, SherpaOnnxParakeetSTT>();
-const tinyAsrEngines = new Map<string, TinyAsrWasmEngine>();
-const tinyAsrProviders = new Map<string, TinyAsrSTT>();
+const tinyAsrProviders = new TinyAsrProviderCache(logger);
 const ttsProviders = new Map<string, SherpaOnnxTTS>();
 const sessions = new Map<string, StreamingTranscriptionSession | TurnDetectionSession>();
 const unsubscribeBySessionId = new Map<string, Array<() => void>>();
@@ -110,7 +110,7 @@ function getSttEngine(
   return created;
 }
 
-async function getTinyAsrProvider(
+function getTinyAsrProvider(
   config: LocalSpeechWorkerConfig,
   model: "voice" | "dictation",
 ): Promise<TinyAsrSTT> {
@@ -118,24 +118,17 @@ async function getTinyAsrProvider(
   if (!isTinyAsrModelId(modelId)) {
     throw new Error(`Model ${modelId} is not a tinyasr model`);
   }
-  const key = sttEngineKey(config, modelId);
-  const existing = tinyAsrProviders.get(key);
-  if (existing) {
-    return existing;
-  }
-  const paths = getTinyAsrModelPaths(config.modelsDir, modelId);
-  const engine = await createTinyAsrEngine({
-    modelPath: paths.modelPath,
-    vadPath: paths.vadPath,
-    wasmPath: paths.wasmPath,
-    wasmFallbackPath: paths.wasmFallbackPath,
-    lidPath: paths.lidPath,
-    logger,
+  return tinyAsrProviders.get(sttEngineKey(config, modelId), () => {
+    const paths = getTinyAsrModelPaths(config.modelsDir, modelId);
+    return createTinyAsrEngine({
+      modelPath: paths.modelPath,
+      vadPath: paths.vadPath,
+      wasmPath: paths.wasmPath,
+      wasmFallbackPath: paths.wasmFallbackPath,
+      lidPath: paths.lidPath,
+      logger,
+    });
   });
-  tinyAsrEngines.set(key, engine);
-  const created = new TinyAsrSTT({ engine }, logger);
-  tinyAsrProviders.set(key, created);
-  return created;
 }
 
 function getSttProvider(
@@ -259,7 +252,12 @@ async function createSession(
     trackTranscriptionSession(message.sessionId, session);
     await session.connect();
     sessions.set(message.sessionId, session);
-    return { requiredSampleRate: session.requiredSampleRate };
+    return {
+      requiredSampleRate: session.requiredSampleRate,
+      ...(session.batchCommitEverySeconds !== undefined
+        ? { batchCommitEverySeconds: session.batchCommitEverySeconds }
+        : {}),
+    };
   }
 
   const engine = getSttEngine(message.config, model);
@@ -394,7 +392,5 @@ process.once("disconnect", () => {
   for (const engine of sttEngines.values()) {
     engine.free();
   }
-  for (const engine of tinyAsrEngines.values()) {
-    engine.free();
-  }
+  tinyAsrProviders.freeAll();
 });

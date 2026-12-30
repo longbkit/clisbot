@@ -36,8 +36,11 @@ export interface TinyAsrModelPaths {
   lidPath: string;
   modelDir: string;
   modelPath: string;
-  markerPath: string;
 }
+
+// Upper bound for one asset download (the largest model is ~38 MiB) when the caller gives no signal
+// or a slow mirror never finishes; keeps a stalled request from hanging the speech worker forever.
+export const TINYASR_DOWNLOAD_TIMEOUT_MS = 15 * 60_000;
 
 export function getTinyAsrRuntimeDir(modelsDir: string): string {
   return path.join(modelsDir, TINYASR_RUNTIME_DIR);
@@ -55,7 +58,7 @@ export function getTinyAsrModelPaths(
   const runtimeDir = getTinyAsrRuntimeDir(modelsDir);
   const spec = getTinyAsrModelSpec(modelId, resolveTinyAsrBaseUrl(env));
   const modelDir = path.join(modelsDir, spec.extractedDir);
-  const wasmOverride = env.CLISBOT_TINYASR_WASM_PATH?.trim();
+  const wasmOverride = resolveTinyAsrWasmOverride(env);
   const wasmPath =
     wasmOverride || path.join(runtimeDir, TINYASR_RUNTIME_ASSETS.wasmRelaxed.filename);
   const wasmFallbackPath =
@@ -68,8 +71,43 @@ export function getTinyAsrModelPaths(
     lidPath: path.join(runtimeDir, TINYASR_RUNTIME_ASSETS.lid.filename),
     modelDir,
     modelPath: path.join(modelDir, "model.tzf"),
-    markerPath: path.join(modelsDir, ".downloads", spec.modelFile),
   };
+}
+
+function resolveTinyAsrWasmOverride(env: NodeJS.ProcessEnv): string | undefined {
+  const override = env.CLISBOT_TINYASR_WASM_PATH?.trim();
+  if (!override) {
+    return undefined;
+  }
+  if (!path.isAbsolute(override)) {
+    throw new Error(`CLISBOT_TINYASR_WASM_PATH must be an absolute path: ${override}`);
+  }
+  return override;
+}
+
+function withDownloadTimeout(signal: AbortSignal | undefined, timeoutMs: number): AbortSignal {
+  const timeout = AbortSignal.timeout(timeoutMs);
+  return signal ? AbortSignal.any([signal, timeout]) : timeout;
+}
+
+/** Lets one caller stop waiting without cancelling a download other callers share. */
+function awaitWithCallerSignal<T>(shared: Promise<T>, signal: AbortSignal | undefined): Promise<T> {
+  if (!signal) {
+    return shared;
+  }
+  if (signal.aborted) {
+    return Promise.reject(signal.reason);
+  }
+  let onAbort: (() => void) | undefined;
+  const aborted = new Promise<never>((_resolve, reject) => {
+    onAbort = () => reject(signal.reason);
+    signal.addEventListener("abort", onAbort, { once: true });
+  });
+  return Promise.race([shared, aborted]).finally(() => {
+    if (onAbort) {
+      signal.removeEventListener("abort", onAbort);
+    }
+  });
 }
 
 async function isNonEmptyFile(filePath: string): Promise<boolean> {
@@ -97,10 +135,16 @@ async function downloadAsset(options: {
   expectedBytes: number;
   gzipped: boolean;
   signal?: AbortSignal;
+  timeoutMs?: number;
   onProgress?: (receivedBytes: number, totalBytes: number) => void;
 }): Promise<void> {
-  const res = await fetch(options.url, { signal: options.signal });
+  const signal = withDownloadTimeout(
+    options.signal,
+    options.timeoutMs ?? TINYASR_DOWNLOAD_TIMEOUT_MS,
+  );
+  const res = await fetch(options.url, { signal });
   if (!res.ok) {
+    await res.body?.cancel().catch(() => undefined);
     throw new Error(`Failed to download ${options.url}: ${res.status} ${res.statusText}`);
   }
   if (!res.body) {
@@ -125,10 +169,15 @@ async function downloadAsset(options: {
   });
 
   try {
-    await pipeline(bodyStream, createWriteStream(tmpRawPath), { signal: options.signal });
-    if (options.gzipped && (await hasGzipMagic(tmpRawPath))) {
+    await pipeline(bodyStream, createWriteStream(tmpRawPath), { signal });
+    if (options.gzipped) {
+      if (!(await hasGzipMagic(tmpRawPath))) {
+        // A captive portal, proxy error page, or wrong mirror path returns HTML/text with 200 OK;
+        // never install that as a model.
+        throw new Error(`Downloaded ${options.url} is not gzip data; refusing to install it`);
+      }
       await pipeline(createReadStream(tmpRawPath), createGunzip(), createWriteStream(tmpOutPath), {
-        signal: options.signal,
+        signal,
       });
       await rename(tmpOutPath, options.outputPath);
       await rm(tmpRawPath, { force: true }).catch(() => undefined);
@@ -156,21 +205,24 @@ async function ensureSharedAsset(params: {
   }
   const existing = inFlightSharedAssets.get(outputPath);
   if (existing) {
-    return existing;
+    return awaitWithCallerSignal(existing, params.signal);
   }
+  // The shared download is not tied to any single caller's signal (only to the download timeout),
+  // so caller A aborting does not fail caller B that joined the same in-flight download.
   const download = downloadAsset({
     url: `${params.baseUrl}/${params.asset.repoPath}`,
     outputPath,
     expectedBytes: params.asset.downloadSizeBytes,
     gzipped: params.asset.gzipped,
-    signal: params.signal,
   })
     .then(() => outputPath)
     .finally(() => {
       inFlightSharedAssets.delete(outputPath);
     });
   inFlightSharedAssets.set(outputPath, download);
-  return download;
+  // Avoid an unhandled rejection when every caller already stopped waiting.
+  download.catch(() => undefined);
+  return awaitWithCallerSignal(download, params.signal);
 }
 
 export async function isTinyAsrModelInstalled(
@@ -179,14 +231,14 @@ export async function isTinyAsrModelInstalled(
   env: NodeJS.ProcessEnv = process.env,
 ): Promise<boolean> {
   const paths = getTinyAsrModelPaths(modelsDir, modelId, env);
-  const [hasMarker, hasModel, hasVad, hasWasm, hasFallback] = await Promise.all([
-    isNonEmptyFile(paths.markerPath),
+  // Downloads land in a temp file and are renamed into place, so a non-empty model file is complete.
+  const [hasModel, hasVad, hasWasm, hasFallback] = await Promise.all([
     isNonEmptyFile(paths.modelPath),
     isNonEmptyFile(paths.vadPath),
     isNonEmptyFile(paths.wasmPath),
     isNonEmptyFile(paths.wasmFallbackPath),
   ]);
-  return !hasMarker && hasModel && hasVad && (hasWasm || hasFallback);
+  return hasModel && hasVad && (hasWasm || hasFallback);
 }
 
 export async function ensureTinyAsrModel(options: EnsureTinyAsrModelOptions): Promise<string> {
@@ -207,7 +259,7 @@ export async function ensureTinyAsrModel(options: EnsureTinyAsrModelOptions): Pr
 
   logger.info({ modelsDir: options.modelsDir, baseUrl }, "Starting tinyasr model download");
 
-  const wasmOverride = env.CLISBOT_TINYASR_WASM_PATH?.trim();
+  const wasmOverride = resolveTinyAsrWasmOverride(env);
   const runtimeTasks: Array<Promise<string>> = [
     ensureSharedAsset({
       runtimeDir: paths.runtimeDir,
@@ -239,10 +291,9 @@ export async function ensureTinyAsrModel(options: EnsureTinyAsrModelOptions): Pr
     );
   }
 
-  await mkdir(path.dirname(paths.markerPath), { recursive: true });
   await Promise.all(runtimeTasks);
 
-  if (!(await isNonEmptyFile(paths.modelPath)) || (await isNonEmptyFile(paths.markerPath))) {
+  if (!(await isNonEmptyFile(paths.modelPath))) {
     await downloadAsset({
       url: spec.archiveUrl,
       outputPath: paths.modelPath,
@@ -253,7 +304,6 @@ export async function ensureTinyAsrModel(options: EnsureTinyAsrModelOptions): Pr
         options.onProgress?.({ phase: "downloading", receivedBytes, totalBytes });
       },
     });
-    await rm(paths.markerPath, { force: true }).catch(() => undefined);
   }
 
   options.onProgress?.({ phase: "extracting" });
@@ -267,5 +317,4 @@ export async function deleteTinyAsrModel(
 ): Promise<void> {
   const paths = getTinyAsrModelPaths(modelsDir, modelId);
   await rm(paths.modelDir, { recursive: true, force: true });
-  await rm(paths.markerPath, { force: true });
 }

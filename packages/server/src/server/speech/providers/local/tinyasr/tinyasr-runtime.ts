@@ -99,6 +99,38 @@ export function normalizeLanguageTag(raw?: string): string | undefined {
 }
 
 /**
+ * Maps BCP-47 tags whose base subtag alone would pick the wrong tinyasr variant (Traditional Chinese,
+ * Norwegian Bokmål/Nynorsk) to the exact tinyasr language code.
+ */
+function aliasLanguageTag(lower: string): string | undefined {
+  const [base, ...rest] = lower.split("-");
+  if (base === "zh" || base === "cmn" || base === "yue") {
+    if (
+      rest.some(
+        (subtag) => subtag === "hant" || subtag === "tw" || subtag === "hk" || subtag === "mo",
+      )
+    ) {
+      return "zh-hant";
+    }
+    if (
+      rest.some(
+        (subtag) => subtag === "hans" || subtag === "cn" || subtag === "sg" || subtag === "my",
+      )
+    ) {
+      return "zh-hans";
+    }
+    return undefined;
+  }
+  if (base === "nb") {
+    return "no-bokmål";
+  }
+  if (base === "nn") {
+    return "no-nynorsk";
+  }
+  return undefined;
+}
+
+/**
  * Matches a preferred BCP-47 language tag (e.g. `vi-VN`, `en-US`, `uz-Cyrl`) against the
  * exact language codes reported by a tinyasr model.
  */
@@ -117,6 +149,13 @@ export function matchModelLanguage(
   const exact = supported.find((code) => code.replaceAll("_", "-").toLowerCase() === lower);
   if (exact) {
     return exact;
+  }
+  const alias = aliasLanguageTag(lower);
+  if (alias) {
+    const aliased = supported.find((code) => code.replaceAll("_", "-").toLowerCase() === alias);
+    if (aliased) {
+      return aliased;
+    }
   }
   const base = lower.split("-")[0];
   if (!base) {
@@ -221,8 +260,20 @@ function readCString(memory: WebAssembly.Memory, ptr: number): string | null {
   return textDecoder.decode(view.subarray(ptr, end));
 }
 
+function checkedAlloc(alloc: (len: number) => number, len: number, name: string): number {
+  const ptr = alloc(len);
+  if (!ptr) {
+    throw new Error(`${name} returned 0 (OOM) for ${len} bytes`);
+  }
+  return ptr;
+}
+
+function tinyAsrAlloc(exports: TinyAsrWasmExports, len: number): number {
+  return checkedAlloc(exports.tinyasr_alloc, len, "tinyasr_alloc");
+}
+
 function writeBytes(exports: TinyAsrWasmExports, bytes: Uint8Array): { ptr: number; len: number } {
-  const ptr = exports.tinyasr_alloc(bytes.length);
+  const ptr = tinyAsrAlloc(exports, bytes.length);
   new Uint8Array(exports.memory.buffer, ptr, bytes.length).set(bytes);
   return { ptr, len: bytes.length };
 }
@@ -237,7 +288,7 @@ function withFloat32Buffer<T>(
   fn: (ptr: number) => T,
 ): T {
   const byteLength = samples.length * 4;
-  const ptr = exports.tinyasr_alloc(byteLength);
+  const ptr = tinyAsrAlloc(exports, byteLength);
   try {
     new Float32Array(exports.memory.buffer, ptr, samples.length).set(samples);
     return fn(ptr);
@@ -325,15 +376,22 @@ export class TinyAsrWasmEngine implements TinyAsrEngineLike {
       return null;
     }
 
+    const lidAlloc = this.exports.tinylid_alloc;
+    const lidDealloc = this.exports.tinylid_dealloc;
     const audioBytes = pcmFloat32.length * 4;
-    const audioPtr = this.exports.tinylid_alloc(audioBytes);
     const candidateBytes = textEncoder.encode(`${candidates.join(",")}\0`);
-    const candidatePtr = this.exports.tinylid_alloc(candidateBytes.length);
     const langOutLen = 32;
-    const langOutPtr = this.exports.tinylid_alloc(langOutLen);
-    const probPtr = this.exports.tinylid_alloc(4);
+    let audioPtr = 0;
+    let candidatePtr = 0;
+    let langOutPtr = 0;
+    let probPtr = 0;
 
     try {
+      audioPtr = checkedAlloc(lidAlloc, audioBytes, "tinylid_alloc");
+      candidatePtr = checkedAlloc(lidAlloc, candidateBytes.length, "tinylid_alloc");
+      langOutPtr = checkedAlloc(lidAlloc, langOutLen, "tinylid_alloc");
+      probPtr = checkedAlloc(lidAlloc, 4, "tinylid_alloc");
+
       new Float32Array(this.exports.memory.buffer, audioPtr, pcmFloat32.length).set(pcmFloat32);
       new Uint8Array(this.exports.memory.buffer, candidatePtr, candidateBytes.length).set(
         candidateBytes,
@@ -357,10 +415,10 @@ export class TinyAsrWasmEngine implements TinyAsrEngineLike {
       const probability = new Float32Array(this.exports.memory.buffer, probPtr, 1)[0] ?? 0;
       return language ? { language, probability } : null;
     } finally {
-      this.exports.tinylid_dealloc(audioPtr, audioBytes);
-      this.exports.tinylid_dealloc(candidatePtr, candidateBytes.length);
-      this.exports.tinylid_dealloc(langOutPtr, langOutLen);
-      this.exports.tinylid_dealloc(probPtr, 4);
+      if (audioPtr) lidDealloc(audioPtr, audioBytes);
+      if (candidatePtr) lidDealloc(candidatePtr, candidateBytes.length);
+      if (langOutPtr) lidDealloc(langOutPtr, langOutLen);
+      if (probPtr) lidDealloc(probPtr, 4);
     }
   }
 
@@ -395,11 +453,13 @@ export class TinyAsrWasmEngine implements TinyAsrEngineLike {
     const language = this.resolveLanguage(options?.language, pcm);
     const beam = options?.beam ?? TINYASR_DEFAULT_BEAM;
 
-    const langBuf = writeCString(this.exports, language);
     const errLen = 512;
-    const errPtr = this.exports.tinyasr_alloc(errLen);
+    let langBuf: { ptr: number; len: number } | null = null;
+    let errPtr = 0;
     let filePtr = 0;
     try {
+      langBuf = writeCString(this.exports, language);
+      errPtr = tinyAsrAlloc(this.exports, errLen);
       new Uint8Array(this.exports.memory.buffer, errPtr, errLen).fill(0);
       filePtr = this.exports.tinyasr_file_new(this.modelsPtr, langBuf.ptr, beam, errPtr, errLen);
       if (!filePtr) {
@@ -444,8 +504,12 @@ export class TinyAsrWasmEngine implements TinyAsrEngineLike {
       if (filePtr) {
         this.exports.tinyasr_file_free(filePtr);
       }
-      this.exports.tinyasr_dealloc(langBuf.ptr, langBuf.len);
-      this.exports.tinyasr_dealloc(errPtr, errLen);
+      if (langBuf) {
+        this.exports.tinyasr_dealloc(langBuf.ptr, langBuf.len);
+      }
+      if (errPtr) {
+        this.exports.tinyasr_dealloc(errPtr, errLen);
+      }
     }
   }
 
@@ -461,11 +525,13 @@ export class TinyAsrWasmEngine implements TinyAsrEngineLike {
     const beam = options?.beam ?? 1;
     const lowCpu = options?.lowCpu ? 1 : 0;
 
-    const langBuf = writeCString(this.exports, language);
     const errLen = 512;
-    const errPtr = this.exports.tinyasr_alloc(errLen);
+    let langBuf: { ptr: number; len: number } | null = null;
+    let errPtr = 0;
     let sessionPtr = 0;
     try {
+      langBuf = writeCString(this.exports, language);
+      errPtr = tinyAsrAlloc(this.exports, errLen);
       new Uint8Array(this.exports.memory.buffer, errPtr, errLen).fill(0);
       sessionPtr = this.exports.tinyasr_session_new(
         this.modelsPtr,
@@ -481,8 +547,12 @@ export class TinyAsrWasmEngine implements TinyAsrEngineLike {
         throw new Error(reason);
       }
     } finally {
-      this.exports.tinyasr_dealloc(langBuf.ptr, langBuf.len);
-      this.exports.tinyasr_dealloc(errPtr, errLen);
+      if (langBuf) {
+        this.exports.tinyasr_dealloc(langBuf.ptr, langBuf.len);
+      }
+      if (errPtr) {
+        this.exports.tinyasr_dealloc(errPtr, errLen);
+      }
     }
 
     const exports = this.exports;
@@ -566,19 +636,41 @@ function loadLidHandle(
   if (!exports.tinylid_load || !exports.tinylid_alloc || !exports.tinylid_dealloc) {
     return 0;
   }
-  const lidPtrBuf = exports.tinylid_alloc(lidBytes.length);
-  new Uint8Array(exports.memory.buffer, lidPtrBuf, lidBytes.length).set(lidBytes);
-  const lidPtr = exports.tinylid_load(lidPtrBuf, lidBytes.length);
-  exports.tinylid_dealloc(lidPtrBuf, lidBytes.length);
+  const lidAlloc = exports.tinylid_alloc;
+  const lidDealloc = exports.tinylid_dealloc;
+  const lidPtrBuf = checkedAlloc(lidAlloc, lidBytes.length, "tinylid_alloc");
+  let lidPtr = 0;
+  try {
+    new Uint8Array(exports.memory.buffer, lidPtrBuf, lidBytes.length).set(lidBytes);
+    lidPtr = exports.tinylid_load(lidPtrBuf, lidBytes.length);
+  } finally {
+    lidDealloc(lidPtrBuf, lidBytes.length);
+  }
   if (!lidPtr) {
     logger.warn("Failed to load tinylid model; automatic language detection disabled");
     return 0;
   }
   if (exports.tinylid_set_vad) {
-    const vadBuf = exports.tinylid_alloc(vadBytes.length);
-    new Uint8Array(exports.memory.buffer, vadBuf, vadBytes.length).set(vadBytes);
-    exports.tinylid_set_vad(lidPtr, vadBuf, vadBytes.length);
-    exports.tinylid_dealloc(vadBuf, vadBytes.length);
+    let vadBuf = 0;
+    try {
+      vadBuf = checkedAlloc(lidAlloc, vadBytes.length, "tinylid_alloc");
+      new Uint8Array(exports.memory.buffer, vadBuf, vadBytes.length).set(vadBytes);
+      // tinylid.h: returns 0, or -1 if the data is not a Silero VAD. LID still works without VAD.
+      const rc = exports.tinylid_set_vad(lidPtr, vadBuf, vadBytes.length);
+      if (rc !== 0) {
+        logger.warn(
+          { rc },
+          "tinylid_set_vad rejected the Silero VAD; detecting on unfiltered audio",
+        );
+      }
+    } catch (error) {
+      exports.tinylid_free?.(lidPtr);
+      throw error;
+    } finally {
+      if (vadBuf) {
+        lidDealloc(vadBuf, vadBytes.length);
+      }
+    }
   }
   return lidPtr;
 }
@@ -607,13 +699,16 @@ export async function createTinyAsrEngine(
     readFile(options.vadPath),
   ]);
 
-  const asrBuf = writeBytes(exports, asrBytes);
-  const vadBuf = writeBytes(exports, vadBytes);
   const errLen = 512;
-  const errPtr = exports.tinyasr_alloc(errLen);
+  let asrBuf: { ptr: number; len: number } | null = null;
+  let vadBuf: { ptr: number; len: number } | null = null;
+  let errPtr = 0;
   let modelsPtr = 0;
 
   try {
+    asrBuf = writeBytes(exports, asrBytes);
+    vadBuf = writeBytes(exports, vadBytes);
+    errPtr = tinyAsrAlloc(exports, errLen);
     new Uint8Array(exports.memory.buffer, errPtr, errLen).fill(0);
     modelsPtr = exports.tinyasr_load(
       asrBuf.ptr,
@@ -628,9 +723,15 @@ export async function createTinyAsrEngine(
       throw new Error(`Failed to load tinyasr model (${options.modelPath}): ${reason}`);
     }
   } finally {
-    exports.tinyasr_dealloc(asrBuf.ptr, asrBuf.len);
-    exports.tinyasr_dealloc(vadBuf.ptr, vadBuf.len);
-    exports.tinyasr_dealloc(errPtr, errLen);
+    if (asrBuf) {
+      exports.tinyasr_dealloc(asrBuf.ptr, asrBuf.len);
+    }
+    if (vadBuf) {
+      exports.tinyasr_dealloc(vadBuf.ptr, vadBuf.len);
+    }
+    if (errPtr) {
+      exports.tinyasr_dealloc(errPtr, errLen);
+    }
   }
 
   let lidPtr = 0;
@@ -638,10 +739,10 @@ export async function createTinyAsrEngine(
     try {
       const lidBytes = await readFile(options.lidPath);
       lidPtr = loadLidHandle(exports, lidBytes, vadBytes, logger);
-    } catch {
+    } catch (error) {
       logger.debug(
-        { lidPath: options.lidPath },
-        "Optional tinylid model not present; using model default/configured language",
+        { err: error, lidPath: options.lidPath },
+        "Optional tinylid model unavailable; using model default/configured language",
       );
     }
   }

@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { gzipSync } from "node:zlib";
 import pino from "pino";
-import { describe, expect, it, onTestFinished } from "vitest";
+import { describe, expect, it, onTestFinished, vi } from "vitest";
 
 import {
   DEFAULT_LOCAL_STT_MODEL,
@@ -16,6 +16,10 @@ import {
   listLocalSpeechModels,
 } from "../models.js";
 import { LocalSpeechModelLibrary } from "../model-library.js";
+import { STTManager } from "../../../../agent/stt-manager.js";
+import { parsePcm16MonoWav } from "../../../audio.js";
+import { resolveTinyAsrBaseUrl } from "./model-catalog.js";
+import { TinyAsrProviderCache } from "./tinyasr-provider-cache.js";
 import { TINYASR_REPO_COMMIT, getTinyAsrModelSpec, listTinyAsrModels } from "./model-catalog.js";
 import {
   deleteTinyAsrModel,
@@ -71,6 +75,42 @@ function loudSamples(count: number, amplitude = 4000): Int16Array {
   return samples;
 }
 
+const defaultPayloads = new Map<string, Buffer>([
+  ["/web/tinyasr-relaxed.wasm", Buffer.from("wasm-relaxed-bytes")],
+  ["/web/tinyasr.wasm", Buffer.from("wasm-baseline-bytes")],
+  ["/models/silero_vad.onnx.gz", gzipSync(Buffer.from("vad-bytes"))],
+  ["/models/tinylid.bin.gz", gzipSync(Buffer.from("lid-bytes"))],
+  ["/models/vi.tzf.gz", gzipSync(Buffer.from("vi-model-bytes"))],
+]);
+
+async function startAssetServer(
+  payloadFor: (urlPath: string) => Buffer | undefined,
+  delayMs = 0,
+): Promise<{ baseUrl: string }> {
+  const server = createServer((req, res) => {
+    const payload = payloadFor(req.url ?? "/");
+    setTimeout(() => {
+      if (!payload) {
+        res.statusCode = 404;
+        res.end("not found");
+        return;
+      }
+      res.setHeader("content-length", String(payload.length));
+      res.end(payload);
+    }, delayMs);
+  });
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  onTestFinished(
+    () =>
+      new Promise<void>((resolve) => {
+        server.closeAllConnections();
+        server.close(() => resolve());
+      }),
+  );
+  const { port } = server.address() as AddressInfo;
+  return { baseUrl: `http://127.0.0.1:${port}` };
+}
+
 describe("tinyasr catalog and unified local model registry", () => {
   it("keeps default local STT model unchanged and exposes tinyasr models as opt-in", () => {
     expect(DEFAULT_LOCAL_STT_MODEL).toBe("parakeet-tdt-0.6b-v2-int8");
@@ -96,6 +136,17 @@ describe("tinyasr catalog and unified local model registry", () => {
       path.join("/tmp/models", "tinyasr-vi"),
     );
   });
+
+  it("exposes only BCP-47 tags accepted by Intl.DisplayNames across all catalog models", () => {
+    const names = new Intl.DisplayNames(["en"], { type: "language" });
+    for (const model of listTinyAsrModels()) {
+      expect(model.languages.length).toBeGreaterThan(0);
+      for (const code of model.languages) {
+        const display = names.of(code);
+        expect(display, `${model.id} language tag "${code}"`).toBeTruthy();
+      }
+    }
+  });
 });
 
 describe("tinyasr language matching and formatting helpers", () => {
@@ -110,6 +161,23 @@ describe("tinyasr language matching and formatting helpers", () => {
     expect(matchModelLanguage("fr", ["en", "ru", "uk"])).toBeUndefined();
     expect(matchModelLanguage("auto", ["en", "ru", "uk"])).toBeUndefined();
     expect(matchModelLanguage("en", [])).toBeUndefined();
+  });
+
+  it("maps Traditional Chinese and Norwegian BCP-47 aliases to the exact tinyasr variant", () => {
+    const zh = ["zh-Hans", "zh-Hant"];
+    expect(matchModelLanguage("zh-TW", zh)).toBe("zh-Hant");
+    expect(matchModelLanguage("zh_HK", zh)).toBe("zh-Hant");
+    expect(matchModelLanguage("zh-Hant", zh)).toBe("zh-Hant");
+    expect(matchModelLanguage("zh-Hant-TW", zh)).toBe("zh-Hant");
+    expect(matchModelLanguage("zh-CN", zh)).toBe("zh-Hans");
+    expect(matchModelLanguage("zh", zh)).toBe("zh-Hans");
+
+    const germanic = ["nl", "sv", "no-Bokmål", "no-Nynorsk", "da", "is", "af"];
+    expect(matchModelLanguage("nb", germanic)).toBe("no-Bokmål");
+    expect(matchModelLanguage("nb-NO", germanic)).toBe("no-Bokmål");
+    expect(matchModelLanguage("nn", germanic)).toBe("no-Nynorsk");
+    expect(matchModelLanguage("nn-NO", germanic)).toBe("no-Nynorsk");
+    expect(matchModelLanguage("no", germanic)).toBe("no-Bokmål");
   });
 
   it("formats words honoring join flags and paragraph breaks", () => {
@@ -166,7 +234,11 @@ describe("tinyasr language matching and formatting helpers", () => {
 });
 
 describe("TinyAsrWasmEngine language resolution", () => {
-  function createMockEngine(supported: string[], lidResult?: string): TinyAsrWasmEngine {
+  function createMockEngine(
+    supported: string[],
+    lidResult?: string,
+    overrides: Partial<TinyAsrWasmExports> = {},
+  ): TinyAsrWasmEngine {
     const encoder = new TextEncoder();
     const memory = new WebAssembly.Memory({ initial: 2 });
     const bytes = new Uint8Array(memory.buffer);
@@ -216,6 +288,7 @@ describe("TinyAsrWasmEngine language resolution", () => {
         return 1;
       },
       tinylid_free: () => {},
+      ...overrides,
     };
 
     return new TinyAsrWasmEngine({
@@ -239,6 +312,43 @@ describe("TinyAsrWasmEngine language resolution", () => {
 
     multiNoLid.free();
     expect(() => multiNoLid.transcribeFloat32(new Float32Array(10))).toThrow(/freed/);
+  });
+
+  it("throws a clear OOM error when tinyasr_alloc returns 0 and frees what it already allocated", () => {
+    const deallocs: number[] = [];
+    let allocCalls = 0;
+    const engine = createMockEngine(["vi"], undefined, {
+      tinyasr_alloc: () => {
+        allocCalls += 1;
+        // First allocation (language string) succeeds, the error buffer fails.
+        return allocCalls === 1 ? 4096 : 0;
+      },
+      tinyasr_dealloc: (ptr) => {
+        deallocs.push(ptr);
+      },
+    });
+    expect(() => engine.transcribeFloat32(new Float32Array(160))).toThrow(
+      /tinyasr_alloc returned 0 \(OOM\)/,
+    );
+    expect(deallocs).toEqual([4096]);
+  });
+
+  it("frees partial tinylid buffers when an allocation in detectLanguage fails", () => {
+    const freed: number[] = [];
+    let calls = 0;
+    const engine = createMockEngine(["en", "ru", "uk"], "uk", {
+      tinylid_alloc: () => {
+        calls += 1;
+        return calls <= 2 ? 8192 + calls * 64 : 0;
+      },
+      tinylid_dealloc: (ptr) => {
+        freed.push(ptr);
+      },
+    });
+    expect(() => engine.detectLanguage(new Float32Array(1600))).toThrow(
+      /tinylid_alloc returned 0 \(OOM\)/,
+    );
+    expect(freed).toEqual([8256, 8320]);
   });
 });
 
@@ -317,6 +427,128 @@ describe("TinyAsrSTT", () => {
       { samples: 800, language: "vi", beam: undefined },
     ]);
   });
+
+  it("asks STTManager for one commit instead of 15 s slices so sentences are not cut", async () => {
+    vi.stubEnv("CLISBOT_STT_BATCH_COMMIT_EVERY_SECONDS", "");
+    onTestFinished(() => vi.unstubAllEnvs());
+    const { engine, calls } = createFakeEngine();
+    const stt = new TinyAsrSTT({ engine }, logger);
+    expect(stt.createSession({ logger }).batchCommitEverySeconds).toBe(0);
+
+    const manager = new STTManager("session-1", logger, stt, { language: "vi" });
+    const samples = loudSamples(16000 * 40);
+    const result = await manager.transcribe(
+      Buffer.from(samples.buffer, samples.byteOffset, samples.byteLength),
+      "audio/pcm;rate=16000",
+    );
+    expect(result.text).toBe("Xin chào Việt Nam");
+    expect(calls).toEqual([{ samples: 16000 * 40, language: "vi", beam: undefined }]);
+  });
+
+  it("passes language auto through so multi-language models can run tinylid", async () => {
+    const { engine, calls } = createFakeEngine();
+    const stt = new TinyAsrSTT({ engine }, logger);
+    const samples = loudSamples(1600);
+    await stt.transcribeAudio(
+      Buffer.from(samples.buffer, samples.byteOffset, samples.byteLength),
+      "audio/pcm;rate=16000",
+      { language: "auto" },
+    );
+    expect(calls[0]?.language).toBe("auto");
+    expect(normalizeLanguageTag("auto")).toBeUndefined();
+  });
+
+  it("rejects WAV headers with a zero sample rate before resampling", async () => {
+    const wav = buildPcm16Wav(0, loudSamples(1600));
+    expect(() => parsePcm16MonoWav(wav)).toThrow(/Invalid WAV sample rate/);
+    const { engine } = createFakeEngine();
+    const stt = new TinyAsrSTT({ engine }, logger);
+    await expect(stt.transcribeAudio(wav, "audio/wav")).rejects.toThrow(/Invalid WAV sample rate/);
+    const hugeRate = buildPcm16Wav(16000, loudSamples(16));
+    hugeRate.writeUInt32LE(0xffffffff, 24);
+    expect(() => parsePcm16MonoWav(hugeRate)).toThrow(/Invalid WAV sample rate/);
+  });
+});
+
+describe("TinyAsrProviderCache", () => {
+  function fakeEngine(transcribe?: TinyAsrEngineLike["transcribeFloat32"]): TinyAsrEngineLike & {
+    freed: number;
+  } {
+    const engine = {
+      freed: 0,
+      sampleRate: 16000,
+      languages: ["vi"],
+      hasLid: false,
+      resolveLanguage: () => "vi",
+      transcribeFloat32:
+        transcribe ?? (() => ({ text: "ok", language: "vi", durationMs: 1, words: [] })),
+      createLiveSession: () => {
+        throw new Error("not used");
+      },
+      free: () => {
+        engine.freed += 1;
+      },
+    };
+    return engine;
+  }
+
+  it("shares one pending engine load between concurrent requests and retries failed loads", async () => {
+    const cache = new TinyAsrProviderCache(logger);
+    let loads = 0;
+    let release: (() => void) | undefined;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const create = async () => {
+      loads += 1;
+      await gate;
+      return fakeEngine();
+    };
+    const first = cache.get("k", create);
+    const second = cache.get("k", create);
+    release?.();
+    const [a, b] = await Promise.all([first, second]);
+    expect(a).toBe(b);
+    expect(loads).toBe(1);
+
+    let failing = 0;
+    await expect(
+      cache.get("bad", async () => {
+        failing += 1;
+        throw new Error("load failed");
+      }),
+    ).rejects.toThrow(/load failed/);
+    await cache.get("bad", async () => {
+      failing += 1;
+      return fakeEngine();
+    });
+    expect(failing).toBe(2);
+  });
+
+  it("evicts and frees an engine after a WebAssembly.RuntimeError so the next request reloads", async () => {
+    const cache = new TinyAsrProviderCache(logger);
+    const broken = fakeEngine(() => {
+      throw new WebAssembly.RuntimeError("unreachable");
+    });
+    const provider = await cache.get("k", async () => broken);
+    const samples = loudSamples(1600);
+    const pcm = Buffer.from(samples.buffer, samples.byteOffset, samples.byteLength);
+    await expect(provider.transcribeAudio(pcm, "audio/pcm;rate=16000")).rejects.toBeInstanceOf(
+      WebAssembly.RuntimeError,
+    );
+    expect(broken.freed).toBe(1);
+
+    const fresh = fakeEngine();
+    const next = await cache.get("k", async () => fresh);
+    expect(next).not.toBe(provider);
+    await expect(next.transcribeAudio(pcm, "audio/pcm;rate=16000")).resolves.toMatchObject({
+      text: "ok",
+    });
+
+    // Ordinary errors keep the engine cached.
+    cache.freeAll();
+    expect(fresh.freed).toBe(1);
+  });
 });
 
 describe("tinyasr model downloader and model library integration", () => {
@@ -383,22 +615,88 @@ describe("tinyasr model downloader and model library integration", () => {
     expect(await isTinyAsrModelInstalled(modelsDir, "tinyasr-vi", env)).toBe(false);
   });
 
-  it("respects CLISBOT_TINYASR_WASM_PATH and flags interrupted downloads", async () => {
+  it("respects an absolute CLISBOT_TINYASR_WASM_PATH and rejects relative ones", async () => {
     const modelsDir = makeTmpDir();
     const localWasm = path.join(modelsDir, "custom.wasm");
     writeFileSync(localWasm, "custom-wasm");
     const env = { CLISBOT_TINYASR_WASM_PATH: localWasm };
     const paths = getTinyAsrModelPaths(modelsDir, "tinyasr-vi", env);
+    expect(paths.wasmPath).toBe(localWasm);
 
     mkdirSync(paths.runtimeDir, { recursive: true });
     mkdirSync(paths.modelDir, { recursive: true });
-    mkdirSync(path.dirname(paths.markerPath), { recursive: true });
     writeFileSync(paths.vadPath, "vad");
-    writeFileSync(paths.modelPath, "partial-model");
-    writeFileSync(paths.markerPath, "in-progress");
-
     expect(await isTinyAsrModelInstalled(modelsDir, "tinyasr-vi", env)).toBe(false);
-    rmSync(paths.markerPath);
+    writeFileSync(paths.modelPath, "model");
     expect(await isTinyAsrModelInstalled(modelsDir, "tinyasr-vi", env)).toBe(true);
+
+    expect(() =>
+      getTinyAsrModelPaths(modelsDir, "tinyasr-vi", { CLISBOT_TINYASR_WASM_PATH: "custom.wasm" }),
+    ).toThrow(/absolute path/);
+  });
+
+  it("requires https for CLISBOT_TINYASR_BASE_URL except loopback http", () => {
+    expect(resolveTinyAsrBaseUrl({ CLISBOT_TINYASR_BASE_URL: "https://mirror.example/x/" })).toBe(
+      "https://mirror.example/x",
+    );
+    expect(resolveTinyAsrBaseUrl({ CLISBOT_TINYASR_BASE_URL: "http://127.0.0.1:9000" })).toBe(
+      "http://127.0.0.1:9000",
+    );
+    expect(resolveTinyAsrBaseUrl({ CLISBOT_TINYASR_BASE_URL: "http://localhost:9000" })).toBe(
+      "http://localhost:9000",
+    );
+    expect(() =>
+      resolveTinyAsrBaseUrl({ CLISBOT_TINYASR_BASE_URL: "http://mirror.example" }),
+    ).toThrow(/must use https/);
+    expect(() => resolveTinyAsrBaseUrl({ CLISBOT_TINYASR_BASE_URL: "file:///tmp/x" })).toThrow(
+      /must use https/,
+    );
+    expect(() => resolveTinyAsrBaseUrl({ CLISBOT_TINYASR_BASE_URL: "not a url" })).toThrow(
+      /not a valid URL/,
+    );
+  });
+
+  it("refuses to install a non-gzip (HTML) payload for a gzipped asset", async () => {
+    const { baseUrl } = await startAssetServer((urlPath) =>
+      urlPath === "/models/vi.tzf.gz"
+        ? Buffer.from("<html>captive portal</html>")
+        : defaultPayloads.get(urlPath),
+    );
+    const modelsDir = makeTmpDir();
+    const env = { CLISBOT_TINYASR_BASE_URL: baseUrl };
+    await expect(
+      ensureTinyAsrModel({ modelsDir, modelId: "tinyasr-vi", logger, env }),
+    ).rejects.toThrow(/not gzip data/);
+    const paths = getTinyAsrModelPaths(modelsDir, "tinyasr-vi", env);
+    expect(existsSync(paths.modelPath)).toBe(false);
+    expect(await isTinyAsrModelInstalled(modelsDir, "tinyasr-vi", env)).toBe(false);
+  });
+
+  it("keeps a shared runtime download alive when another caller aborts", async () => {
+    const requests: string[] = [];
+    const { baseUrl } = await startAssetServer((urlPath) => {
+      requests.push(urlPath);
+      return defaultPayloads.get(urlPath);
+    }, 150);
+    const modelsDir = makeTmpDir();
+    const env = { CLISBOT_TINYASR_BASE_URL: baseUrl };
+
+    const controller = new AbortController();
+    const callerA = ensureTinyAsrModel({
+      modelsDir,
+      modelId: "tinyasr-vi",
+      logger,
+      env,
+      signal: controller.signal,
+    });
+    const callerB = ensureTinyAsrModel({ modelsDir, modelId: "tinyasr-vi", logger, env });
+    setTimeout(() => controller.abort(new Error("caller A cancelled")), 30);
+
+    await expect(callerA).rejects.toThrow(/caller A cancelled/);
+    await expect(callerB).resolves.toBe(
+      getTinyAsrModelPaths(modelsDir, "tinyasr-vi", env).modelDir,
+    );
+    expect(await isTinyAsrModelInstalled(modelsDir, "tinyasr-vi", env)).toBe(true);
+    expect(requests.filter((p) => p === "/models/silero_vad.onnx.gz")).toHaveLength(1);
   });
 });

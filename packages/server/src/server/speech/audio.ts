@@ -1,3 +1,6 @@
+// Upper bound for real PCM recordings; anything above is a corrupt or hostile header.
+const MAX_WAV_SAMPLE_RATE = 384_000;
+
 export function parsePcm16MonoWav(buffer: Buffer): { sampleRate: number; pcm16: Buffer } {
   if (buffer.toString("ascii", 0, 4) !== "RIFF" || buffer.toString("ascii", 8, 12) !== "WAVE") {
     throw new Error("Invalid WAV header");
@@ -22,6 +25,9 @@ export function parsePcm16MonoWav(buffer: Buffer): { sampleRate: number; pcm16: 
     }
 
     if (id === "fmt ") {
+      if (size < 16) {
+        throw new Error("Invalid WAV fmt chunk");
+      }
       const audioFormat = buffer.readUInt16LE(payloadStart);
       const channels = buffer.readUInt16LE(payloadStart + 2);
       const sampleRate = buffer.readUInt32LE(payloadStart + 4);
@@ -36,6 +42,9 @@ export function parsePcm16MonoWav(buffer: Buffer): { sampleRate: number; pcm16: 
 
   if (!fmt || !dataChunk) {
     throw new Error("Missing WAV fmt/data chunks");
+  }
+  if (!(fmt.sampleRate > 0) || fmt.sampleRate > MAX_WAV_SAMPLE_RATE) {
+    throw new Error(`Invalid WAV sample rate: ${fmt.sampleRate}`);
   }
   if (fmt.audioFormat !== 1) {
     throw new Error(`Unsupported WAV encoding (audioFormat=${fmt.audioFormat})`);

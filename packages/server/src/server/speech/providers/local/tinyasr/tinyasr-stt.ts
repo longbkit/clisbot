@@ -20,6 +20,11 @@ export interface TinyAsrSttConfig {
   engine: TinyAsrEngineLike;
   silencePeakThreshold?: number;
   beam?: number;
+  /**
+   * Called when the WASM engine traps (`WebAssembly.RuntimeError`). Its linear memory can no longer
+   * be trusted, so the owner should evict and free the engine and load a fresh one next time.
+   */
+  onRuntimeError?: (error: WebAssembly.RuntimeError) => void;
 }
 
 export class TinyAsrSTT implements SpeechToTextProvider {
@@ -28,12 +33,14 @@ export class TinyAsrSTT implements SpeechToTextProvider {
   private readonly engine: TinyAsrEngineLike;
   private readonly silencePeakThreshold: number;
   private readonly beam: number | undefined;
+  private readonly onRuntimeError: TinyAsrSttConfig["onRuntimeError"];
   private readonly logger: pino.Logger;
 
   constructor(config: TinyAsrSttConfig, logger: pino.Logger) {
     this.engine = config.engine;
     this.silencePeakThreshold = config.silencePeakThreshold ?? 300;
     this.beam = config.beam;
+    this.onRuntimeError = config.onRuntimeError;
     this.logger = logger.child({ module: "speech", provider: "local", component: "tinyasr-stt" });
   }
 
@@ -53,6 +60,9 @@ export class TinyAsrSTT implements SpeechToTextProvider {
 
     return {
       requiredSampleRate,
+      // tinyasr already feeds the model in clean 5 s chunks and keeps sentence context across
+      // them, so batch callers should commit the whole utterance once instead of every 15 s.
+      batchCommitEverySeconds: 0,
       async connect() {
         connected = true;
       },
@@ -154,10 +164,18 @@ export class TinyAsrSTT implements SpeechToTextProvider {
       peakFloat > 0 && peakFloat < targetPeak ? Math.min(maxGain, targetPeak / peakFloat) : 1;
 
     const floatSamples = pcm16leToFloat32(pcmForModel, gain);
-    const result = this.engine.transcribeFloat32(floatSamples, {
-      language: options?.language,
-      beam: this.beam,
-    });
+    let result: ReturnType<TinyAsrEngineLike["transcribeFloat32"]>;
+    try {
+      result = this.engine.transcribeFloat32(floatSamples, {
+        language: options?.language,
+        beam: this.beam,
+      });
+    } catch (error) {
+      if (error instanceof WebAssembly.RuntimeError) {
+        this.onRuntimeError?.(error);
+      }
+      throw error;
+    }
     const text = result.text.trim();
     const duration = Date.now() - start;
 

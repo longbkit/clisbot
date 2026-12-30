@@ -93,14 +93,18 @@ function preparePcmForModel(audio: Buffer, format: string, requiredSampleRate: n
   return resampler.processChunk(pcm16);
 }
 
-function resolveBatchCommitEverySeconds(): number {
+function resolveBatchCommitEverySeconds(sessionPreference?: number): number {
+  const fallback =
+    sessionPreference !== undefined && Number.isFinite(sessionPreference) && sessionPreference >= 0
+      ? sessionPreference
+      : DEFAULT_BATCH_COMMIT_EVERY_SECONDS;
   const fromEnv = process.env.CLISBOT_STT_BATCH_COMMIT_EVERY_SECONDS;
   if (!fromEnv) {
-    return DEFAULT_BATCH_COMMIT_EVERY_SECONDS;
+    return fallback;
   }
   const parsed = Number.parseFloat(fromEnv);
   if (!Number.isFinite(parsed) || parsed < 0) {
-    return DEFAULT_BATCH_COMMIT_EVERY_SECONDS;
+    return fallback;
   }
   return parsed;
 }
@@ -253,7 +257,7 @@ export class STTManager {
         1,
         Math.round(session.requiredSampleRate * 2 * BATCH_APPEND_CHUNK_SECONDS),
       );
-      const commitEverySeconds = resolveBatchCommitEverySeconds();
+      const commitEverySeconds = resolveBatchCommitEverySeconds(session.batchCommitEverySeconds);
       const commitEveryBytes =
         commitEverySeconds > 0
           ? Math.max(1, Math.round(session.requiredSampleRate * 2 * commitEverySeconds))

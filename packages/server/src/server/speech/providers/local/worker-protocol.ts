@@ -115,6 +115,7 @@ export type LocalSpeechWorkerToParentMessage = LocalSpeechWorkerResponse | Local
 
 export interface LocalSpeechCreateSessionResult {
   requiredSampleRate: number;
+  batchCommitEverySeconds?: number;
 }
 
 export interface LocalSpeechTtsResult {

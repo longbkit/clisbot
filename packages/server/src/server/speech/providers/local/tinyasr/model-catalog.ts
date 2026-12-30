@@ -88,7 +88,7 @@ export const TINYASR_MODEL_CATALOG = {
     label: "TinyASR Germanic",
     description:
       "Compact ~38 MiB INT4 model for Dutch, Swedish, Norwegian, Danish, Icelandic, and Afrikaans (WASM).",
-    languages: ["nl", "sv", "no-Bokmål", "no-Nynorsk", "da", "is", "af"],
+    languages: ["nl", "sv", "nb", "nn", "da", "is", "af"],
     modelFile: "nl-sv-no-da-is-af.tzf.gz",
     downloadSizeBytes: 38_278_216,
   },
@@ -127,7 +127,7 @@ export const TINYASR_MODEL_CATALOG = {
     languages: [
       "ar",
       "ar-EG",
-      "ar-Levantine",
+      "apc",
       "ar-Gulf",
       "ar-IQ",
       "ar-MA",
@@ -200,9 +200,30 @@ export const TinyAsrModelIdSchema = z
   })
   .transform((value) => value as TinyAsrModelId);
 
+const LOOPBACK_HOSTS = new Set(["localhost", "127.0.0.1", "[::1]"]);
+
+/**
+ * Resolves the asset mirror. Overrides must use `https:`; plain `http:` is accepted only for
+ * loopback hosts (local mirrors and tests), so model and WASM bytes are never fetched in clear text.
+ */
 export function resolveTinyAsrBaseUrl(env: NodeJS.ProcessEnv = process.env): string {
   const override = env.CLISBOT_TINYASR_BASE_URL?.trim();
-  return override ? override.replace(/\/+$/, "") : TINYASR_DEFAULT_BASE_URL;
+  if (!override) {
+    return TINYASR_DEFAULT_BASE_URL;
+  }
+  let parsed: URL;
+  try {
+    parsed = new URL(override);
+  } catch {
+    throw new Error(`CLISBOT_TINYASR_BASE_URL is not a valid URL: ${override}`);
+  }
+  const isLoopbackHttp = parsed.protocol === "http:" && LOOPBACK_HOSTS.has(parsed.hostname);
+  if (parsed.protocol !== "https:" && !isLoopbackHttp) {
+    throw new Error(
+      "CLISBOT_TINYASR_BASE_URL must use https: (http: is allowed only for localhost/127.0.0.1)",
+    );
+  }
+  return override.replace(/\/+$/, "");
 }
 
 export function getTinyAsrModelSpec(

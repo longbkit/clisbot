@@ -230,7 +230,7 @@ export class LocalSpeechWorkerClient {
     kind: LocalSpeechSessionKind,
     emitter: EventEmitter,
     language?: string,
-  ): Promise<{ sessionId: string; requiredSampleRate: number }> {
+  ): Promise<{ sessionId: string } & LocalSpeechCreateSessionResult> {
     const sessionId = randomUUID();
     this.activeSessionIds.add(sessionId);
     this.sessionEmitters.set(sessionId, emitter);
@@ -242,7 +242,13 @@ export class LocalSpeechWorkerClient {
         kind,
         ...(language ? { language } : {}),
       });
-      return { sessionId, requiredSampleRate: result.requiredSampleRate };
+      return {
+        sessionId,
+        requiredSampleRate: result.requiredSampleRate,
+        ...(result.batchCommitEverySeconds !== undefined
+          ? { batchCommitEverySeconds: result.batchCommitEverySeconds }
+          : {}),
+      };
     } catch (err) {
       this.activeSessionIds.delete(sessionId);
       this.sessionEmitters.delete(sessionId);
@@ -642,6 +648,7 @@ class WorkerBackedTranscriptionSession
   implements StreamingTranscriptionSession
 {
   public requiredSampleRate = DEFAULT_LOCAL_SAMPLE_RATE;
+  public batchCommitEverySeconds: number | undefined;
   private connectedSessionId: string | null = null;
   private connecting: Promise<void> | null = null;
 
@@ -668,6 +675,7 @@ class WorkerBackedTranscriptionSession
       const result = await this.client.createSession(this.kind, this, this.language);
       this.connectedSessionId = result.sessionId;
       this.requiredSampleRate = result.requiredSampleRate;
+      this.batchCommitEverySeconds = result.batchCommitEverySeconds;
     } finally {
       this.connecting = null;
     }
