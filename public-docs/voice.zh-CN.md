@@ -70,7 +70,42 @@ Clisbot 对语音提供一流的支持，可用于口述输入，以及与编程
 }
 ```
 
-`language` 字段只适用于 OpenAI STT Provider：口述使用 `features.dictation.stt.language`，语音模式使用 `features.voiceMode.stt.language`。如果省略语音语言，Clisbot 会先使用口述语言，再退回到 `en`。它对本地 Parakeet 模型没有任何作用。
+`language` 字段适用于 OpenAI STT Provider 和多语言 TinyASR 本地模型：口述使用 `features.dictation.stt.language`，语音模式使用 `features.voiceMode.stt.language`。如果省略语音语言，Clisbot 会先使用口述语言，再退回到 `en`。本地 Parakeet 模型会忽略该字段。
+
+### 可选 TinyASR 模型（WebAssembly） {#opt-in-tinyasr-models-webassembly}
+
+Clisbot 也在同一个 `local` STT Provider 下支持来自 [`dkaraush/tinyasr`](https://github.com/dkaraush/tinyasr)（Apache 2.0）的轻量 INT4 Zipformer 模型（约 30–37 MiB）。它们通过 Node.js WebAssembly 在本地语音 worker 中运行，无需 Rust 编译器或原生扩展；WASM 运行时（约 860 KiB）、[Silero VAD](https://github.com/snakers4/silero-vad)（MIT，约 1.8 MiB）、`tinylid` 语言识别模型（约 3.7 MiB）和模型文件均按需下载到 `$CLISBOT_HOME/models/local-speech`，不会打包进仓库。
+
+可选模型 ID 包括 `tinyasr-vi`（越南语，约 35.1 MiB，支持英语混说）、`tinyasr-en-ru-uk`、`tinyasr-en-es-it-pt`、`tinyasr-fr-de`、`tinyasr-nl-sv-no-da-is-af`、`tinyasr-pl-cs-sk`、`tinyasr-zh`、`tinyasr-ja`、`tinyasr-ko`、`tinyasr-ar`、`tinyasr-hi-mr-ur`、`tinyasr-id-ms` 和 `tinyasr-th-lo`。对于多语言 TinyASR 模型，Clisbot 会传入已配置的 `language`（从 `vi-VN` → `vi` 等 BCP 47 标签规范化）；未匹配时退回到 `tinylid` 纯语音检测。`zh-TW` / `zh-HK` / `zh-Hant` 选择繁体中文，`nb` / `nn` 选择书面/新挪威语。（上游仅在 `tinyasr-en-ru-uk` 中包含 `en`；`tinyasr-en-es-it-pt` 实际提供 `es`、`it`、`pt`。）
+
+STT `language` 默认为 `en`，会将 `tinyasr-en-ru-uk` 等含英语的模型固定为英语。设置为 `"language": "auto"` 可让 `tinylid` 按录音自动选择语言；Parakeet 会忽略该字段，行为保持不变。
+
+TinyASR 仅支持批处理模式：在提交时一次性转写音频（模型内部按 5 秒分段并保留句子上下文），因此不提供流式中间文字，语音模式也会整句提交而非按 15 秒切片。
+
+范围说明：TinyASR 覆盖**口述（Dictation）、语音模式（Voice Mode）和本地语音 CLI**，暂不包含**消息渠道（Telegram、Zalo、WhatsApp）的 OGG/OPUS 语音消息转换与转写**。
+
+```json
+{
+  "version": 1,
+  "features": {
+    "dictation": {
+      "stt": { "provider": "local", "model": "tinyasr-vi", "language": "vi" }
+    }
+  }
+}
+```
+
+CLI 辅助命令（在 `packages/server` 目录运行，或在仓库根目录加上 `--workspace=@clisbot/server`）：
+
+```bash
+npm run speech:download -- --model tinyasr-vi
+npm run speech:transcribe:local -- a.wav --model tinyasr-vi --language vi
+```
+
+可选覆盖环境变量：
+
+- `CLISBOT_TINYASR_WASM_PATH`：本地 `tinyasr.wasm` 的绝对路径（跳过下载 WASM 运行时）。
+- `CLISBOT_TINYASR_BASE_URL`：镜像 `dkaraush/tinyasr` 的 `web/` 与 `models/` 路径的自定义 `https:` 基础 URL（仅 `localhost` / `127.0.0.1` 允许 `http:`）。若 gzip 资源返回的并非 gzip 内容（例如 HTML 错误页），会被拒绝而不会安装。
 
 ## OpenAI 语音选项 {#openai-voice-option}
 
