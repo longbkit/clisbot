@@ -1,6 +1,6 @@
 import { z } from "zod";
 
-// Pinned commit so the prebuilt WASM module and model files always match ABI version 10 (TZF7).
+// Pinned commit so the prebuilt WASM module and model files always match ABI version 10.
 export const TINYASR_REPO_COMMIT = "c2e03f26442ab2e4b9e14c3919a85eede2f86d84";
 export const TINYASR_DEFAULT_BASE_URL = `https://raw.githubusercontent.com/dkaraush/tinyasr/${TINYASR_REPO_COMMIT}`;
 export const TINYASR_RUNTIME_DIR = "tinyasr-runtime";
@@ -70,10 +70,10 @@ export const TINYASR_MODEL_CATALOG = {
     downloadSizeBytes: 33_400_935,
   },
   "tinyasr-en-es-it-pt": {
-    label: "TinyASR Spanish / Italian / Portuguese",
+    label: "TinyASR English / Spanish / Italian / Portuguese",
     description:
-      "Compact ~32 MiB INT4 multilingual model for Spanish, Italian, and Portuguese (WASM).",
-    languages: ["es", "it", "pt"],
+      "Compact ~32 MiB INT4 multilingual model for English, Spanish, Italian, and Portuguese (WASM).",
+    languages: ["en", "es", "it", "pt"],
     modelFile: "en-es-it-pt.tzf.gz",
     downloadSizeBytes: 32_201_841,
   },
@@ -215,7 +215,10 @@ export function resolveTinyAsrBaseUrl(env: NodeJS.ProcessEnv = process.env): str
   try {
     parsed = new URL(override);
   } catch {
-    throw new Error(`CLISBOT_TINYASR_BASE_URL is not a valid URL: ${override}`);
+    throw new Error(`CLISBOT_TINYASR_BASE_URL is not a valid URL`);
+  }
+  if (parsed.username || parsed.password || parsed.search || parsed.hash) {
+    throw new Error("CLISBOT_TINYASR_BASE_URL must not include credentials, query or fragment");
   }
   const isLoopbackHttp = parsed.protocol === "http:" && LOOPBACK_HOSTS.has(parsed.hostname);
   if (parsed.protocol !== "https:" && !isLoopbackHttp) {

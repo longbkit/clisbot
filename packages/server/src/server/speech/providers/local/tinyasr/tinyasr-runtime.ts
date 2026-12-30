@@ -12,12 +12,6 @@ export interface TinyAsrWord {
   join?: boolean;
 }
 
-export type TinyAsrEvent =
-  | { type: "commit"; words: TinyAsrWord[] }
-  | { type: "replace"; words: TinyAsrWord[] }
-  | { type: "partial"; open: TinyAsrWord[]; tail: TinyAsrWord[] }
-  | { type: "eou"; at: number; p: number };
-
 export interface TinyAsrWasmExports {
   memory: WebAssembly.Memory;
   tinyasr_version: () => number;
@@ -42,19 +36,6 @@ export interface TinyAsrWasmExports {
   tinyasr_free: (models: number) => void;
   tinyasr_lang_count: (models: number) => number;
   tinyasr_lang: (models: number, index: number) => number;
-  tinyasr_session_new: (
-    models: number,
-    langPtr: number,
-    clock: number,
-    beam: number,
-    lowCpu: number,
-    errPtr: number,
-    errLen: number,
-  ) => number;
-  tinyasr_session_push: (session: number, pcmPtr: number, count: number) => number;
-  tinyasr_session_finish: (session: number) => number;
-  tinyasr_session_lang: (session: number) => number;
-  tinyasr_session_free: (session: number) => void;
   tinyasr_file_new: (
     models: number,
     langPtr: number,
@@ -120,6 +101,9 @@ function aliasLanguageTag(lower: string): string | undefined {
       return "zh-hans";
     }
     return undefined;
+  }
+  if (base === "apc") {
+    return "ar-levantine";
   }
   if (base === "nb") {
     return "no-bokmål";
@@ -215,39 +199,6 @@ export function parseTinyAsrWordsJson(raw: string | null): TinyAsrWord[] {
   return words;
 }
 
-export function parseTinyAsrEventsJson(raw: string | null): TinyAsrEvent[] {
-  if (!raw) {
-    return [];
-  }
-  const parsed: unknown = JSON.parse(raw);
-  if (!Array.isArray(parsed)) {
-    return [];
-  }
-  const events: TinyAsrEvent[] = [];
-  for (const item of parsed) {
-    if (!item || typeof item !== "object") {
-      continue;
-    }
-    const event = item as Record<string, unknown>;
-    if (event.type === "commit" || event.type === "replace") {
-      events.push({ type: event.type, words: parseTinyAsrWordsJson(JSON.stringify(event.words)) });
-    } else if (event.type === "partial") {
-      events.push({
-        type: "partial",
-        open: parseTinyAsrWordsJson(JSON.stringify(event.open)),
-        tail: parseTinyAsrWordsJson(JSON.stringify(event.tail)),
-      });
-    } else if (event.type === "eou") {
-      events.push({
-        type: "eou",
-        at: typeof event.at === "number" ? event.at : 0,
-        p: typeof event.p === "number" ? event.p : 0,
-      });
-    }
-  }
-  return events;
-}
-
 function readCString(memory: WebAssembly.Memory, ptr: number): string | null {
   if (!ptr) {
     return null;
@@ -297,13 +248,6 @@ function withFloat32Buffer<T>(
   }
 }
 
-export interface TinyAsrLiveSession {
-  readonly language: string;
-  push(pcm: Float32Array): TinyAsrEvent[];
-  finish(): TinyAsrEvent[];
-  free(): void;
-}
-
 export interface TinyAsrTranscription {
   text: string;
   language: string;
@@ -320,11 +264,6 @@ export interface TinyAsrEngineLike {
     pcm: Float32Array,
     options?: { language?: string; beam?: number },
   ): TinyAsrTranscription;
-  createLiveSession(options?: {
-    language?: string;
-    beam?: number;
-    lowCpu?: boolean;
-  }): TinyAsrLiveSession;
   free(): void;
 }
 
@@ -513,79 +452,6 @@ export class TinyAsrWasmEngine implements TinyAsrEngineLike {
     }
   }
 
-  public createLiveSession(options?: {
-    language?: string;
-    beam?: number;
-    lowCpu?: boolean;
-  }): TinyAsrLiveSession {
-    if (!this.modelsPtr) {
-      throw new Error("tinyasr engine has been freed");
-    }
-    const language = this.resolveLanguage(options?.language);
-    const beam = options?.beam ?? 1;
-    const lowCpu = options?.lowCpu ? 1 : 0;
-
-    const errLen = 512;
-    let langBuf: { ptr: number; len: number } | null = null;
-    let errPtr = 0;
-    let sessionPtr = 0;
-    try {
-      langBuf = writeCString(this.exports, language);
-      errPtr = tinyAsrAlloc(this.exports, errLen);
-      new Uint8Array(this.exports.memory.buffer, errPtr, errLen).fill(0);
-      sessionPtr = this.exports.tinyasr_session_new(
-        this.modelsPtr,
-        langBuf.ptr,
-        this.exports.tinyasr_clock(),
-        beam,
-        lowCpu,
-        errPtr,
-        errLen,
-      );
-      if (!sessionPtr) {
-        const reason = readCString(this.exports.memory, errPtr) || "tinyasr_session_new failed";
-        throw new Error(reason);
-      }
-    } finally {
-      if (langBuf) {
-        this.exports.tinyasr_dealloc(langBuf.ptr, langBuf.len);
-      }
-      if (errPtr) {
-        this.exports.tinyasr_dealloc(errPtr, errLen);
-      }
-    }
-
-    const exports = this.exports;
-    const actualLang =
-      readCString(exports.memory, exports.tinyasr_session_lang(sessionPtr)) ?? language;
-
-    return {
-      language: actualLang,
-      push(pcm: Float32Array): TinyAsrEvent[] {
-        if (!sessionPtr || pcm.length === 0) {
-          return [];
-        }
-        return withFloat32Buffer(exports, pcm, (ptr) => {
-          const jsonPtr = exports.tinyasr_session_push(sessionPtr, ptr, pcm.length);
-          return parseTinyAsrEventsJson(readCString(exports.memory, jsonPtr));
-        });
-      },
-      finish(): TinyAsrEvent[] {
-        if (!sessionPtr) {
-          return [];
-        }
-        const jsonPtr = exports.tinyasr_session_finish(sessionPtr);
-        return parseTinyAsrEventsJson(readCString(exports.memory, jsonPtr));
-      },
-      free(): void {
-        if (sessionPtr) {
-          exports.tinyasr_session_free(sessionPtr);
-          sessionPtr = 0;
-        }
-      },
-    };
-  }
-
   public free(): void {
     if (this.lidPtr && this.exports.tinylid_free) {
       this.exports.tinylid_free(this.lidPtr);
@@ -604,8 +470,8 @@ async function instantiateTinyAsrWasm(
   logger: pino.Logger,
 ): Promise<TinyAsrWasmExports> {
   const imports = { env: { now: () => performance.now() / 1000 } };
-  const primaryBytes = await readFile(wasmPath);
   try {
+    const primaryBytes = await readFile(wasmPath);
     const { instance } = await WebAssembly.instantiate(primaryBytes, imports);
     return instance.exports as unknown as TinyAsrWasmExports;
   } catch (primaryError) {

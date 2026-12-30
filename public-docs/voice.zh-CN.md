@@ -6,83 +6,27 @@ nav: 语音
 
 # 语音 {#voice}
 
-Clisbot 对语音提供一流的支持，可用于口述输入，以及与编程环境进行语音模式对话。
+口述将语音转成草稿。语音模式可与 Agent 对话。
 
 ## 设计理念 {#philosophy}
 
-语音以本地优先。你可以完全在设备上运行语音功能，也可以为语音功能选择 OpenAI。对于语音推理和编排，Clisbot 复用你机器上已安装并完成认证的 Agent Provider。
-
-这让凭据和执行都留在你的环境中，也避免了引入一套独立的、只能在云端运行的语音系统。
+口述、聆听和朗读可分别选择本地或 OpenAI 服务。本地识别在所选主机上执行。连接远程主机时，音频会传到该主机。发送后的文本仍会交给配置的 Agent 服务。
 
 ## 架构 {#architecture}
 
-- 语音输入输出：每个功能各自的 STT 和 TTS Provider（`local` 或 `openai`）
-- 本地语音运行时：默认在 CPU 上执行的 ONNX 模型
-- 语音 LLM 编排：使用你配置的 Provider（`claude`、`codex` 或 `opencode`）的隐藏 Agent 会话
-- 工具路径：用于语音工具和 Agent 控制的 MCP stdio 桥
+本地语音在 CPU 上使用 ONNX 或 WebAssembly。语音模式通过隐藏的 Agent 会话与 MCP stdio 调用工具。
 
 ## 本地语音 {#local-speech}
 
-本地语音默认使用模型 ID `parakeet-tdt-0.6b-v2-int8`（STT）和 `kokoro-en-v0_19`（TTS，speaker 0 / voice 00）。
-
-缺失的模型会在 daemon 启动时下载到 `$CLISBOT_HOME/models/local-speech`。只会下载缺失的文件。
+进入**设置 → 主机 → 语音**。默认开启口述，关闭语音模式。主机启动时会将已启用功能缺少的模型下载至 `$CLISBOT_HOME/models/local-speech`。也可在设置里下载或删除模型。
 
 ### 本地 STT 模型与语言支持 {#local-stt-models-and-language-support}
 
-| 模型 ID                     | 语言                                                                                                                                                                                                                                                                  |
-| --------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `parakeet-tdt-0.6b-v2-int8` | 仅英语（默认）。包含标点和大小写。                                                                                                                                                                                                                                    |
-| `parakeet-tdt-0.6b-v3-int8` | 25 种欧洲语言，自动检测：保加利亚语、克罗地亚语、捷克语、丹麦语、荷兰语、英语、爱沙尼亚语、芬兰语、法语、德语、希腊语、匈牙利语、意大利语、拉脱维亚语、立陶宛语、马耳他语、波兰语、葡萄牙语、罗马尼亚语、俄语、斯洛伐克语、斯洛文尼亚语、西班牙语、瑞典语、乌克兰语。 |
-
-**要使用英语以外的语言，请把本地 STT 模型切换为 `parakeet-tdt-0.6b-v3-int8`。** v3 会自动检测说话的语言，没有针对单个语言的设置。下面的 `language` 字段**不会**影响本地 Parakeet 模型（v2 仅支持英语，v3 自动检测）；它只适用于 OpenAI STT Provider。
-
-```json
-{
-  "version": 1,
-  "features": {
-    "dictation": {
-      "stt": { "provider": "local", "model": "parakeet-tdt-0.6b-v2-int8", "language": "en" }
-    },
-    "voiceMode": {
-      "llm": { "provider": "claude", "model": "haiku" },
-      "stt": { "provider": "local", "model": "parakeet-tdt-0.6b-v2-int8", "language": "en" },
-      "tts": { "provider": "local", "model": "kokoro-en-v0_19", "speakerId": 0 }
-    }
-  },
-  "providers": {
-    "local": {
-      "modelsDir": "~/.clisbot/models/local-speech"
-    }
-  }
-}
-```
-
-对于多语言的本地口述，请把模型设置为 v3。它会自动检测语言，因此不需要 `language` 字段：
-
-```json
-{
-  "version": 1,
-  "features": {
-    "dictation": {
-      "stt": { "provider": "local", "model": "parakeet-tdt-0.6b-v3-int8" }
-    }
-  }
-}
-```
-
-`language` 字段适用于 OpenAI STT Provider 和多语言 TinyASR 本地模型：口述使用 `features.dictation.stt.language`，语音模式使用 `features.voiceMode.stt.language`。如果省略语音语言，Clisbot 会先使用口述语言，再退回到 `en`。本地 Parakeet 模型会忽略该字段。
+默认的 `parakeet-tdt-0.6b-v2-int8` 仅支持英语。欧洲语言可用 `parakeet-tdt-0.6b-v3-int8`，多语言可用 `whisper-base`。语音合成默认使用 `kokoro-en-v0_19` 的 0 号说话人。
 
 ### 可选 TinyASR 模型（WebAssembly） {#opt-in-tinyasr-models-webassembly}
 
-Clisbot 也在同一个 `local` STT Provider 下支持来自 [`dkaraush/tinyasr`](https://github.com/dkaraush/tinyasr)（Apache 2.0）的轻量 INT4 Zipformer 模型（约 30–37 MiB）。它们通过 Node.js WebAssembly 在本地语音 worker 中运行，无需 Rust 编译器或原生扩展；WASM 运行时（约 860 KiB）、[Silero VAD](https://github.com/snakers4/silero-vad)（MIT，约 1.8 MiB）、`tinylid` 语言识别模型（约 3.7 MiB）和模型文件均按需下载到 `$CLISBOT_HOME/models/local-speech`，不会打包进仓库。
-
-可选模型 ID 包括 `tinyasr-vi`（越南语，约 35.1 MiB，支持英语混说）、`tinyasr-en-ru-uk`、`tinyasr-en-es-it-pt`、`tinyasr-fr-de`、`tinyasr-nl-sv-no-da-is-af`、`tinyasr-pl-cs-sk`、`tinyasr-zh`、`tinyasr-ja`、`tinyasr-ko`、`tinyasr-ar`、`tinyasr-hi-mr-ur`、`tinyasr-id-ms` 和 `tinyasr-th-lo`。对于多语言 TinyASR 模型，Clisbot 会传入已配置的 `language`（从 `vi-VN` → `vi` 等 BCP 47 标签规范化）；未匹配时退回到 `tinylid` 纯语音检测。`zh-TW` / `zh-HK` / `zh-Hant` 选择繁体中文，`nb` / `nn` 选择书面/新挪威语。（上游仅在 `tinyasr-en-ru-uk` 中包含 `en`；`tinyasr-en-es-it-pt` 实际提供 `es`、`it`、`pt`。）
-
-STT `language` 默认为 `en`，会将 `tinyasr-en-ru-uk` 等含英语的模型固定为英语。设置为 `"language": "auto"` 可让 `tinylid` 按录音自动选择语言；Parakeet 会忽略该字段，行为保持不变。
-
-TinyASR 仅支持批处理模式：在提交时一次性转写音频（模型内部按 5 秒分段并保留句子上下文），因此不提供流式中间文字，语音模式也会整句提交而非按 15 秒切片。
-
-范围说明：TinyASR 覆盖**口述（Dictation）、语音模式（Voice Mode）和本地语音 CLI**，暂不包含**消息渠道（Telegram、Zalo、WhatsApp）的 OGG/OPUS 语音消息转换与转写**。
+越南语可选**口述 → 语音转文字 → 本地 → TinyASR Vietnamese**。首次下载包含模型（35.1 MiB）和共享运行时（7.2 MiB）。设置中列出支持的 [TinyASR](https://github.com/dkaraush/tinyasr) 模型与语言。
 
 ```json
 {
@@ -95,17 +39,18 @@ TinyASR 仅支持批处理模式：在提交时一次性转写音频（模型内
 }
 ```
 
-CLI 辅助命令（在 `packages/server` 目录运行，或在仓库根目录加上 `--workspace=@clisbot/server`）：
+语音模式请另设 `features.voiceMode.stt`，语言默认沿用口述语言，未指定时使用 `en`。多语言 TinyASR 模型可设为 `auto` 自动识别。Parakeet 忽略语言设置。
+
+TinyASR 在录音结束后返回文本。发送前请核对姓名、金额和技术术语。暂不支持聊天渠道中的语音消息。
+
+在 `packages/server` 目录运行：
 
 ```bash
 npm run speech:download -- --model tinyasr-vi
 npm run speech:transcribe:local -- a.wav --model tinyasr-vi --language vi
 ```
 
-可选覆盖环境变量：
-
-- `CLISBOT_TINYASR_WASM_PATH`：本地 `tinyasr.wasm` 的绝对路径（跳过下载 WASM 运行时）。
-- `CLISBOT_TINYASR_BASE_URL`：镜像 `dkaraush/tinyasr` 的 `web/` 与 `models/` 路径的自定义 `https:` 基础 URL（仅 `localhost` / `127.0.0.1` 允许 `http:`）。若 gzip 资源返回的并非 gzip 内容（例如 HTML 错误页），会被拒绝而不会安装。
+`CLISBOT_TINYASR_WASM_PATH` 可指定可信模块的绝对路径。`CLISBOT_TINYASR_BASE_URL` 可指定 HTTPS 镜像（回环地址可用 HTTP）。解压后校验 SHA-256，不接受重定向。
 
 ## OpenAI 语音选项 {#openai-voice-option}
 
@@ -153,8 +98,8 @@ Clisbot 在配置的 OpenAI base URL 下使用以下路径：
 - `CLISBOT_LOCAL_MODELS_DIR`：本地模型存储目录
 - `CLISBOT_DICTATION_LOCAL_STT_MODEL`：本地口述 STT 模型 ID
 - `CLISBOT_VOICE_LOCAL_STT_MODEL`、`CLISBOT_VOICE_LOCAL_TTS_MODEL`：本地语音 STT/TTS 模型 ID
-- `CLISBOT_DICTATION_LANGUAGE`：口述 STT 语言（仅限 OpenAI STT；本地 Parakeet 会忽略）
-- `CLISBOT_VOICE_LANGUAGE`：语音模式 STT 语言；未设置时退回到 `CLISBOT_DICTATION_LANGUAGE`（仅限 OpenAI STT；本地 Parakeet 会忽略）
+- `CLISBOT_DICTATION_LANGUAGE`：口述 STT 语言（Parakeet 忽略此设置）
+- `CLISBOT_VOICE_LANGUAGE`：语音模式 STT 语言；未设置时退回到 `CLISBOT_DICTATION_LANGUAGE`（Parakeet 忽略此设置）
 - `CLISBOT_VOICE_LOCAL_TTS_SPEAKER_ID`、`CLISBOT_VOICE_LOCAL_TTS_SPEED`：可选的本地语音 TTS 调优
 
 ## 使用须知 {#operational-notes}

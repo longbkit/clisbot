@@ -1,9 +1,11 @@
+import { createHash } from "node:crypto";
 import { createReadStream, createWriteStream } from "node:fs";
-import { mkdir, rename, rm, stat } from "node:fs/promises";
+import { mkdir, readFile, rename, rm, stat } from "node:fs/promises";
 import path from "node:path";
-import { Readable } from "node:stream";
+import { Readable, Transform } from "node:stream";
 import { pipeline } from "node:stream/promises";
 import { createGunzip } from "node:zlib";
+import { TINYASR_PINS } from "./asset-pins.js";
 import type pino from "pino";
 
 import {
@@ -110,13 +112,47 @@ function awaitWithCallerSignal<T>(shared: Promise<T>, signal: AbortSignal | unde
   });
 }
 
-async function isNonEmptyFile(filePath: string): Promise<boolean> {
+function modelAsset(modelId: TinyAsrModelId): string {
+  return getTinyAsrModelSpec(modelId).modelFile.replace(/\.gz$/, "");
+}
+
+async function isInstalledFile(filePath: string, name: string): Promise<boolean> {
   try {
     const info = await stat(filePath);
-    return info.isFile() && info.size > 0;
+    return info.isFile() && info.size === TINYASR_PINS[name]?.bytes;
   } catch {
     return false;
   }
+}
+
+async function validOverride(filePath: string): Promise<boolean> {
+  try {
+    return WebAssembly.validate(await readFile(filePath));
+  } catch {
+    return false;
+  }
+}
+
+function verifyAsset(name: string): Transform {
+  const pin = TINYASR_PINS[name];
+  if (!pin) throw new Error("Unknown TinyASR asset");
+  const hash = createHash("sha256");
+  let bytes = 0;
+  return new Transform({
+    transform(chunk: Buffer, _encoding, done) {
+      bytes += chunk.length;
+      if (bytes > pin.bytes) return done(new Error("TinyASR integrity failure: oversized " + name));
+      hash.update(chunk);
+      done(null, chunk);
+    },
+    flush(done) {
+      if (bytes !== pin.bytes || hash.digest("hex") !== pin.sha256) {
+        done(new Error("TinyASR integrity failure: " + name));
+        return;
+      }
+      done();
+    },
+  });
 }
 
 async function hasGzipMagic(filePath: string): Promise<boolean> {
@@ -129,7 +165,8 @@ async function hasGzipMagic(filePath: string): Promise<boolean> {
   return header.length >= 2 && header[0] === 0x1f && header[1] === 0x8b;
 }
 
-async function downloadAsset(options: {
+interface AssetDownload {
+  name: string;
   url: string;
   outputPath: string;
   expectedBytes: number;
@@ -137,18 +174,35 @@ async function downloadAsset(options: {
   signal?: AbortSignal;
   timeoutMs?: number;
   onProgress?: (receivedBytes: number, totalBytes: number) => void;
-}): Promise<void> {
+}
+
+function downloadProgress(options: AssetDownload, total: number): Transform {
+  let received = 0;
+  // Permit recompression, but bound both the download and the expanded file.
+  const limit = options.expectedBytes * 2;
+  return new Transform({
+    transform(chunk: Buffer, _encoding, done) {
+      received += chunk.length;
+      if (received > limit)
+        return done(new Error("TinyASR download exceeds limit: " + options.name));
+      options.onProgress?.(received, total);
+      done(null, chunk);
+    },
+  });
+}
+
+async function downloadAsset(options: AssetDownload): Promise<void> {
   const signal = withDownloadTimeout(
     options.signal,
     options.timeoutMs ?? TINYASR_DOWNLOAD_TIMEOUT_MS,
   );
-  const res = await fetch(options.url, { signal });
+  const res = await fetch(options.url, { signal, redirect: "error" });
   if (!res.ok) {
     await res.body?.cancel().catch(() => undefined);
-    throw new Error(`Failed to download ${options.url}: ${res.status} ${res.statusText}`);
+    throw new Error(`Failed to download ${options.name}: ${res.status}`);
   }
   if (!res.body) {
-    throw new Error(`Failed to download ${options.url}: missing response body`);
+    throw new Error(`Failed to download ${options.name}: missing response body`);
   }
 
   await mkdir(path.dirname(options.outputPath), { recursive: true });
@@ -156,34 +210,28 @@ async function downloadAsset(options: {
   const tmpRawPath = `${options.outputPath}.${stamp}.download`;
   const tmpOutPath = `${options.outputPath}.${stamp}.tmp`;
 
-  const contentLength = Number(res.headers.get("content-length"));
-  const totalBytes = contentLength > 0 ? contentLength : options.expectedBytes;
-  let receivedBytes = 0;
-
-  const bodyStream = Readable.fromWeb(
-    res.body as unknown as Parameters<typeof Readable.fromWeb>[0],
-  );
-  bodyStream.on("data", (chunk: Buffer) => {
-    receivedBytes += chunk.length;
-    options.onProgress?.(receivedBytes, totalBytes);
-  });
-
   try {
-    await pipeline(bodyStream, createWriteStream(tmpRawPath), { signal });
+    const body = Readable.fromWeb(res.body as unknown as Parameters<typeof Readable.fromWeb>[0]);
+    const total = Number(res.headers.get("content-length")) || options.expectedBytes;
+    const progress = downloadProgress(options, total);
     if (options.gzipped) {
-      if (!(await hasGzipMagic(tmpRawPath))) {
-        // A captive portal, proxy error page, or wrong mirror path returns HTML/text with 200 OK;
-        // never install that as a model.
-        throw new Error(`Downloaded ${options.url} is not gzip data; refusing to install it`);
-      }
-      await pipeline(createReadStream(tmpRawPath), createGunzip(), createWriteStream(tmpOutPath), {
+      await pipeline(body, progress, createWriteStream(tmpRawPath), { signal });
+      if (!(await hasGzipMagic(tmpRawPath)))
+        throw new Error("Downloaded " + options.name + " is not gzip data");
+      await pipeline(
+        createReadStream(tmpRawPath),
+        createGunzip(),
+        verifyAsset(options.name),
+        createWriteStream(tmpOutPath),
+        { signal },
+      );
+      await rm(tmpRawPath, { force: true });
+    } else {
+      await pipeline(body, progress, verifyAsset(options.name), createWriteStream(tmpOutPath), {
         signal,
       });
-      await rename(tmpOutPath, options.outputPath);
-      await rm(tmpRawPath, { force: true }).catch(() => undefined);
-    } else {
-      await rename(tmpRawPath, options.outputPath);
     }
+    await rename(tmpOutPath, options.outputPath);
   } catch (error) {
     await rm(tmpRawPath, { force: true }).catch(() => undefined);
     await rm(tmpOutPath, { force: true }).catch(() => undefined);
@@ -200,7 +248,7 @@ async function ensureSharedAsset(params: {
   signal?: AbortSignal;
 }): Promise<string> {
   const outputPath = path.join(params.runtimeDir, params.asset.filename);
-  if (await isNonEmptyFile(outputPath)) {
+  if (await isInstalledFile(outputPath, params.asset.filename)) {
     return outputPath;
   }
   const existing = inFlightSharedAssets.get(outputPath);
@@ -210,6 +258,7 @@ async function ensureSharedAsset(params: {
   // The shared download is not tied to any single caller's signal (only to the download timeout),
   // so caller A aborting does not fail caller B that joined the same in-flight download.
   const download = downloadAsset({
+    name: params.asset.filename,
     url: `${params.baseUrl}/${params.asset.repoPath}`,
     outputPath,
     expectedBytes: params.asset.downloadSizeBytes,
@@ -231,14 +280,37 @@ export async function isTinyAsrModelInstalled(
   env: NodeJS.ProcessEnv = process.env,
 ): Promise<boolean> {
   const paths = getTinyAsrModelPaths(modelsDir, modelId, env);
-  // Downloads land in a temp file and are renamed into place, so a non-empty model file is complete.
+  // Check sizes here. Hashing all 13 models each time Settings opens would read over 500 MiB.
+  const override = resolveTinyAsrWasmOverride(env);
   const [hasModel, hasVad, hasWasm, hasFallback] = await Promise.all([
-    isNonEmptyFile(paths.modelPath),
-    isNonEmptyFile(paths.vadPath),
-    isNonEmptyFile(paths.wasmPath),
-    isNonEmptyFile(paths.wasmFallbackPath),
+    isInstalledFile(paths.modelPath, modelAsset(modelId)),
+    isInstalledFile(paths.vadPath, TINYASR_RUNTIME_ASSETS.vad.filename),
+    override
+      ? validOverride(override)
+      : isInstalledFile(paths.wasmPath, TINYASR_RUNTIME_ASSETS.wasmRelaxed.filename),
+    !override &&
+      isInstalledFile(paths.wasmFallbackPath, TINYASR_RUNTIME_ASSETS.wasmFallback.filename),
   ]);
   return hasModel && hasVad && (hasWasm || hasFallback);
+}
+
+async function ensureRuntime(
+  options: EnsureTinyAsrModelOptions,
+  runtimeDir: string,
+  baseUrl: string,
+) {
+  const override = resolveTinyAsrWasmOverride(options.env ?? process.env);
+  if (override && !(await validOverride(override))) {
+    throw new Error("CLISBOT_TINYASR_WASM_PATH must point to a readable, valid WASM module");
+  }
+  const assets = override
+    ? [TINYASR_RUNTIME_ASSETS.vad, TINYASR_RUNTIME_ASSETS.lid]
+    : Object.values(TINYASR_RUNTIME_ASSETS);
+  await Promise.all(
+    assets.map((asset) =>
+      ensureSharedAsset({ runtimeDir, baseUrl, asset, signal: options.signal }),
+    ),
+  );
 }
 
 export async function ensureTinyAsrModel(options: EnsureTinyAsrModelOptions): Promise<string> {
@@ -257,44 +329,12 @@ export async function ensureTinyAsrModel(options: EnsureTinyAsrModelOptions): Pr
     return paths.modelDir;
   }
 
-  logger.info({ modelsDir: options.modelsDir, baseUrl }, "Starting tinyasr model download");
-
-  const wasmOverride = resolveTinyAsrWasmOverride(env);
-  const runtimeTasks: Array<Promise<string>> = [
-    ensureSharedAsset({
-      runtimeDir: paths.runtimeDir,
-      baseUrl,
-      asset: TINYASR_RUNTIME_ASSETS.vad,
-      signal: options.signal,
-    }),
-    ensureSharedAsset({
-      runtimeDir: paths.runtimeDir,
-      baseUrl,
-      asset: TINYASR_RUNTIME_ASSETS.lid,
-      signal: options.signal,
-    }),
-  ];
-  if (!wasmOverride) {
-    runtimeTasks.push(
-      ensureSharedAsset({
-        runtimeDir: paths.runtimeDir,
-        baseUrl,
-        asset: TINYASR_RUNTIME_ASSETS.wasmRelaxed,
-        signal: options.signal,
-      }),
-      ensureSharedAsset({
-        runtimeDir: paths.runtimeDir,
-        baseUrl,
-        asset: TINYASR_RUNTIME_ASSETS.wasmFallback,
-        signal: options.signal,
-      }),
-    );
-  }
-
-  await Promise.all(runtimeTasks);
-
-  if (!(await isNonEmptyFile(paths.modelPath))) {
+  logger.info({ modelsDir: options.modelsDir }, "Starting tinyasr model download");
+  await ensureRuntime(options, paths.runtimeDir, baseUrl);
+  const name = modelAsset(options.modelId);
+  if (!(await isInstalledFile(paths.modelPath, name))) {
     await downloadAsset({
+      name,
       url: spec.archiveUrl,
       outputPath: paths.modelPath,
       expectedBytes: spec.downloadSizeBytes,
