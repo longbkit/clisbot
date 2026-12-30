@@ -2,7 +2,12 @@ import pino from "pino";
 
 import type { StreamingTranscriptionSession } from "../../speech-provider.js";
 import type { TurnDetectionSession } from "../../turn-detection-provider.js";
-import { getLocalSpeechModelDir, type LocalSttModelId, type LocalTtsModelId } from "./models.js";
+import {
+  getLocalSpeechModelDir,
+  isTinyAsrModelId,
+  type LocalSttModelId,
+  type LocalTtsModelId,
+} from "./models.js";
 import { getLocalSttEngine, getLocalTtsEngine } from "./sherpa/model-catalog.js";
 import { SherpaOfflineRecognizerEngine } from "./sherpa/sherpa-offline-recognizer.js";
 import { SherpaOnnxParakeetSTT } from "./sherpa/sherpa-parakeet-stt.js";
@@ -12,6 +17,9 @@ import {
   ensureSileroVadModel,
   SherpaSileroTurnDetectionProvider,
 } from "./sherpa/silero-vad-provider.js";
+import { getTinyAsrModelPaths } from "./tinyasr/model-downloader.js";
+import { createTinyAsrEngine, type TinyAsrWasmEngine } from "./tinyasr/tinyasr-runtime.js";
+import { TinyAsrSTT } from "./tinyasr/tinyasr-stt.js";
 import type {
   LocalSpeechWorkerConfig,
   LocalSpeechWorkerRequest,
@@ -29,6 +37,8 @@ const logger = pino({
 
 const sttEngines = new Map<string, LocalSttEngine>();
 const sttProviders = new Map<string, SherpaOnnxParakeetSTT>();
+const tinyAsrEngines = new Map<string, TinyAsrWasmEngine>();
+const tinyAsrProviders = new Map<string, TinyAsrSTT>();
 const ttsProviders = new Map<string, SherpaOnnxTTS>();
 const sessions = new Map<string, StreamingTranscriptionSession | TurnDetectionSession>();
 const unsubscribeBySessionId = new Map<string, Array<() => void>>();
@@ -78,6 +88,9 @@ function getSttEngine(
   model: "voice" | "dictation",
 ): LocalSttEngine {
   const modelId = sttModelId(config, model);
+  if (isTinyAsrModelId(modelId)) {
+    throw new Error(`tinyasr model ${modelId} uses the WASM backend, not sherpa-onnx`);
+  }
   const key = sttEngineKey(config, modelId);
   const existing = sttEngines.get(key);
   if (existing) {
@@ -94,6 +107,34 @@ function getSttEngine(
     logger,
   );
   sttEngines.set(key, created);
+  return created;
+}
+
+async function getTinyAsrProvider(
+  config: LocalSpeechWorkerConfig,
+  model: "voice" | "dictation",
+): Promise<TinyAsrSTT> {
+  const modelId = sttModelId(config, model);
+  if (!isTinyAsrModelId(modelId)) {
+    throw new Error(`Model ${modelId} is not a tinyasr model`);
+  }
+  const key = sttEngineKey(config, modelId);
+  const existing = tinyAsrProviders.get(key);
+  if (existing) {
+    return existing;
+  }
+  const paths = getTinyAsrModelPaths(config.modelsDir, modelId);
+  const engine = await createTinyAsrEngine({
+    modelPath: paths.modelPath,
+    vadPath: paths.vadPath,
+    wasmPath: paths.wasmPath,
+    wasmFallbackPath: paths.wasmFallbackPath,
+    lidPath: paths.lidPath,
+    logger,
+  });
+  tinyAsrEngines.set(key, engine);
+  const created = new TinyAsrSTT({ engine }, logger);
+  tinyAsrProviders.set(key, created);
   return created;
 }
 
@@ -211,10 +252,23 @@ async function createSession(
   }
 
   const model = message.kind === "voiceStt" ? "voice" : "dictation";
+  const modelId = sttModelId(message.config, model);
+  if (isTinyAsrModelId(modelId)) {
+    const provider = await getTinyAsrProvider(message.config, model);
+    const session = provider.createSession({ logger, language: message.language });
+    trackTranscriptionSession(message.sessionId, session);
+    await session.connect();
+    sessions.set(message.sessionId, session);
+    return { requiredSampleRate: session.requiredSampleRate };
+  }
+
   const engine = getSttEngine(message.config, model);
   const session =
     message.kind === "voiceStt"
-      ? getSttProvider(message.config, "voice").createSession({ logger })
+      ? getSttProvider(message.config, "voice").createSession({
+          logger,
+          language: message.language,
+        })
       : new SherpaParakeetRealtimeTranscriptionSession({ engine });
   trackTranscriptionSession(message.sessionId, session);
   await session.connect();
@@ -290,10 +344,17 @@ async function handleRequest(message: LocalSpeechWorkerRequest): Promise<void> {
   }
 
   if (message.type === "stt.transcribe") {
-    const result = await getSttProvider(message.config, message.model).transcribeAudio(
-      workerBytesToBuffer(message.audio),
-      message.format,
-    );
+    const modelId = sttModelId(message.config, message.model);
+    const result = isTinyAsrModelId(modelId)
+      ? await (
+          await getTinyAsrProvider(message.config, message.model)
+        ).transcribeAudio(workerBytesToBuffer(message.audio), message.format, {
+          language: message.language,
+        })
+      : await getSttProvider(message.config, message.model).transcribeAudio(
+          workerBytesToBuffer(message.audio),
+          message.format,
+        );
     sendOk(message.requestId, result);
     return;
   }
@@ -331,6 +392,9 @@ process.once("disconnect", () => {
     }
   }
   for (const engine of sttEngines.values()) {
+    engine.free();
+  }
+  for (const engine of tinyAsrEngines.values()) {
     engine.free();
   }
 });

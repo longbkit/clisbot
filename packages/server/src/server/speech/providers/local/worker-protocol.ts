@@ -30,6 +30,7 @@ export type LocalSpeechWorkerRequest =
       model: "voice" | "dictation";
       audio: LocalSpeechWorkerBytes;
       format: string;
+      language?: string;
     }
   | {
       type: "session.create";
@@ -37,6 +38,7 @@ export type LocalSpeechWorkerRequest =
       config: LocalSpeechWorkerConfig;
       sessionId: string;
       kind: LocalSpeechSessionKind;
+      language?: string;
     }
   | {
       type: "session.append";

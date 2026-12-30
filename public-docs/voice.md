@@ -71,6 +71,28 @@ For multilingual local dictation, set a multilingual model. No `language` field 
 
 For either STT provider, set `features.dictation.stt.language` for dictation and `features.voiceMode.stt.language` for voice mode. If voice language is omitted, Clisbot uses the dictation language before falling back to `en`.
 
+### Opt-in TinyASR models (WebAssembly)
+
+Clisbot also supports compact (~31–39 MiB) INT4 Zipformer models from [`dkaraush/tinyasr`](https://github.com/dkaraush/tinyasr) (Apache 2.0) under the same `local` STT provider. They run in Node.js WebAssembly inside the local speech worker, so no Rust compiler or native addon is needed, and the WASM runtime (~880 KiB), Silero VAD, `tinylid` language identifier (~3.9 MiB), and model file are downloaded on demand into `$CLISBOT_HOME/models/local-speech` rather than bundled in the repository.
+
+Available opt-in model IDs include `tinyasr-vi` (Vietnamese, ~35.1 MiB, English code-switching), `tinyasr-en-ru-uk`, `tinyasr-en-es-it-pt`, `tinyasr-fr-de`, `tinyasr-nl-sv-no-da-is-af`, `tinyasr-pl-cs-sk`, `tinyasr-zh`, `tinyasr-ja`, `tinyasr-ko`, `tinyasr-ar`, `tinyasr-hi-mr-ur`, `tinyasr-id-ms`, and `tinyasr-th-lo`. For multi-language TinyASR models, Clisbot passes the configured `language` (normalized from BCP 47 tags such as `vi-VN` → `vi`) and falls back to `tinylid` speech-only detection when no matching language is configured.
+
+```json
+{
+  "version": 1,
+  "features": {
+    "dictation": {
+      "stt": { "provider": "local", "model": "tinyasr-vi", "language": "vi" }
+    }
+  }
+}
+```
+
+Optional overrides:
+
+- `CLISBOT_TINYASR_WASM_PATH`: path to a local `tinyasr.wasm` binary (skips downloading the WASM runtime).
+- `CLISBOT_TINYASR_BASE_URL`: custom base URL mirroring the `dkaraush/tinyasr` `web/` and `models/` paths.
+
 ## OpenAI Voice Option
 
 Set `provider` to `openai` and enter credentials at each use site that needs them.
