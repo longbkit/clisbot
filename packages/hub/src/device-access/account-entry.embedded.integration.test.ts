@@ -1,4 +1,6 @@
-import { expect, test } from "vitest";
+import { setFlagsFromString } from "node:v8";
+import { runInNewContext } from "node:vm";
+import { expect, test, vi } from "vitest";
 import { z } from "zod";
 import { randomBytes } from "node:crypto";
 import { createDeviceKey } from "@clisbot/device-access/proof";
@@ -283,9 +285,41 @@ test("an organization admin can invite a device to a sign-in Hub without operato
     expect((await call("/invitations", "POST", {})).status).toBe(200);
     expect((await call("/devices")).status).toBe(403);
 
+    // Login is turned off while the admin's request is being checked: still no owner grant.
+    vi.spyOn(hub.devices, "setupStatus").mockImplementationOnce(async () => {
+      await hub.devices.authority.setLoginRequired(false);
+      return "ready";
+    });
+    expect((await call("/invitations", "POST", {})).status).toBe(200);
+    expect((await hub.devices.authority.info()).loginRequired).toBe(false);
+    const grants = await hub.runtime.query<{ grant: string }>(
+      `select i->>'grant' as "grant" from device_authority, jsonb_array_elements(state->'invitations') i`,
+    );
+    expect(grants.rows).toEqual([{ grant: "login" }, { grant: "login" }]);
+    expect((await call("/invitations", "POST", {})).status).toBe(403);
+    await hub.devices.authority.setLoginRequired(true);
+
     await hub.runtime.query(`update member set role = 'member'`);
     expect(await (await call("/capabilities")).json()).toMatchObject({ canInviteDevices: false });
     expect((await call("/invitations", "POST", {})).status).toBe(403);
+  } finally {
+    await hub.close();
+  }
+}, 60_000);
+
+test("a verified request body stays readable after garbage collection", async () => {
+  const hub = await testHub({ bootstrap: true });
+  try {
+    setFlagsFromString("--expose-gc");
+    const collect = z.function().parse(runInNewContext("gc"));
+    const { key, credentialId } = await hub.pair();
+    const request = hub.request(key, credentialId, DEVICE + "/invitations", "POST", {});
+    await hub.devices.prepare(request);
+    for (let turn = 0; turn < 5; turn++) {
+      await new Promise((resolve) => setTimeout(resolve, 5));
+      collect();
+    }
+    expect(await request.json()).toEqual({});
   } finally {
     await hub.close();
   }

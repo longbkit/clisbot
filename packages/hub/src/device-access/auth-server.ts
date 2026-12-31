@@ -158,14 +158,10 @@ async function deviceOperation(
     return enrollmentToken(devices, localOperator);
   if (path === "/capabilities" && request.method === "GET")
     return deviceCapabilities(request, auth, devices);
-  const inviting = path === "/invitations" && request.method === "POST";
-  const allowed =
-    localOperator ||
-    (inviting
-      ? await canInviteDevices(request, auth, devices)
-      : (await auth.resolveAccount(request)).isInstanceOperator);
-  if (!allowed) return Response.json({ error: "instance_operator_required" }, { status: 403 });
-  if (inviting) return createInvitation(request, devices);
+  const operator = localOperator || (await auth.resolveAccount(request)).isInstanceOperator;
+  if (path === "/invitations" && request.method === "POST")
+    return createInvitation(request, auth, devices, operator);
+  if (!operator) return operatorRequired();
   if (path === "/setup-grants" && request.method === "POST")
     return createSetupApproval(request, devices);
   if (path === "/devices" && request.method === "GET")
@@ -244,6 +240,10 @@ async function deviceMutation(
   return Response.json({ ok: true });
 }
 
+function operatorRequired(): Response {
+  return Response.json({ error: "instance_operator_required" }, { status: 403 });
+}
+
 function pairingRequired(): Response {
   return Response.json({ error: "paired_device_required" }, { status: 401 });
 }
@@ -293,7 +293,13 @@ async function enrollmentToken(
   return Response.json({ token: await devices.localEnrollment() }, { status: 201 });
 }
 
-async function createInvitation(request: Request, devices: HubDeviceAccess): Promise<Response> {
+async function createInvitation(
+  request: Request,
+  auth: AuthServer,
+  devices: HubDeviceAccess,
+  operator: boolean,
+): Promise<Response> {
+  if (!operator && !(await canInviteDevices(request, auth, devices))) return operatorRequired();
   const body = z
     .object({ label: z.string().max(80).optional(), ttlMs: z.number().int().optional() })
     .strict()
@@ -302,6 +308,8 @@ async function createInvitation(request: Request, devices: HubDeviceAccess): Pro
     await devices.createInvitation({
       ...(body.label === undefined ? {} : { label: body.label }),
       ...(body.ttlMs === undefined ? {} : { ttlMs: body.ttlMs }),
+      // The login policy can change after the permission check; never let that widen the grant.
+      ...(operator ? {} : { grant: "login" }),
     }),
   );
 }

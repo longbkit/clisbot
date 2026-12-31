@@ -43,6 +43,12 @@ export class HubDeviceAccess {
   private readonly prepared = new WeakMap<Headers, Promise<PreparedDevice | null>>();
   private readonly requestContext = new AsyncLocalStorage<Request>();
 
+  /**
+   * Node can cancel a request's body when its clone is garbage collected, so each clone lives as
+   * long as its request. Otherwise a later body read fails at random.
+   */
+  private readonly requestCopies = new WeakMap<Request, Request>();
+
   constructor(
     private readonly database: DatabaseRuntime,
     initialLoginRequired = true,
@@ -204,12 +210,12 @@ export class HubDeviceAccess {
   }
 
   async createInvitation(
-    options: { label?: string; ttlMs?: number } = {},
+    options: { label?: string; ttlMs?: number; grant?: "login" } = {},
   ): Promise<{ backendId: string; token: string; expiresAt: number; ownerSetupToken?: string }> {
     const info = await this.authority.info();
     const invitation = await this.authority.createInvitation({
       ...options,
-      grant: info.loginRequired ? "login" : "owner",
+      grant: options.grant ?? (info.loginRequired ? "login" : "owner"),
     });
     if ((await this.setupStatus()) !== "owner-required") return invitation;
     const approval = await this.ownerSetup.create({
@@ -305,7 +311,9 @@ export class HubDeviceAccess {
     if (header.length > 1024) throw new Error("Invalid device proof");
     const proof = DeviceProofSchema.parse(JSON.parse(header));
     const url = new URL(request.url);
-    const body = await boundedBody(request.clone());
+    const copy = request.clone();
+    this.requestCopies.set(request, copy);
+    const body = await boundedBody(copy);
     const context = {
       purpose: "http",
       binding: httpBinding({ method: request.method, path: `${url.pathname}${url.search}`, body }),
