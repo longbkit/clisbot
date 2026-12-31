@@ -60,6 +60,11 @@ After saving, reconnect with the Member's account and verify the visible Project
 
 ## Link your chat account
 
-To use your Member grants from a channel, open **Account → Chat accounts** in the app while signed in to that Hub. Choose **Where you chat**, generate a code, then send the displayed `/link <code>` command from your own chat account to the indicated bot. Use the code once before its displayed expiry; verify the linked account appears in the app. In a group, address the bot using that channel's [command form](/docs/hub/channels/commands#channel-invocation).
+1. In the app, signed in to that Hub, open **Settings → Account → Chat accounts → Manage**.
+2. Choose **Where you chat**, then press **Create link code**.
+3. From your own chat account, send the code to the bot. Slack DM: `\link <code>`. Telegram DM: `/link <code>`. [Groups and other channels](/docs/hub/channels/commands#link-your-account) differ.
+4. The bot answers "Identity linked" and the account appears in the app.
+
+A code works once, for 10 minutes. In the chat, `/link` without a code (`\link` in Slack) shows these steps and common fixes.
 
 Linking identifies you; it grants no access. Unlinked senders use **Guest**, which has no default grants. Linked Members use their own and Team grants, without Guest grants. Route audience rules still decide whether your conversation is admitted.

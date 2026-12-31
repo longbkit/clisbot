@@ -5,6 +5,7 @@ import { startCommand } from "./start.js";
 import { stopCommand } from "./stop.js";
 import { statusCommand } from "./status.js";
 import { listCommand } from "./list.js";
+import { addLinkHelp } from "../channels/link-help.js";
 
 export function createBotCommand(): Command {
   const bot = new Command("bot").description(
@@ -14,5 +15,5 @@ export function createBotCommand(): Command {
   bot.addCommand(stopCommand());
   bot.addCommand(statusCommand());
   bot.addCommand(listCommand());
-  return bot;
+  return addLinkHelp(bot);
 }

@@ -47,6 +47,13 @@ function renderOwnerLink(bot: BotStartReport, options: OutputOptions): string[] 
       "",
       `  ${bot.ownerLinkCommand}`,
       "",
+      // Slack keeps a message that starts with `/` for its own commands.
+      ...(bot.channel === "slack"
+        ? [
+            `In a Slack direct message, type it with a backslash: ${bot.ownerLinkCommand.replace(/^\//, "\\")}`,
+            `In a Slack channel, mention the bot first: @bot ${bot.ownerLinkCommand}`,
+          ]
+        : []),
       linkExpiry(bot.ownerLinkExpiresAt),
       "Single use. Keep this code private.",
     );

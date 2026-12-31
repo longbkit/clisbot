@@ -50,7 +50,7 @@ export interface ApprovalCommand {
  * Metadata owns parsing, discovery, route applicability and Access gating.
  * `access` is who may run the command:
  *   - `public`: anyone, even a sender the Route does not admit (`/help`, `/me`,
- *     `/status`). `/me` and `/status` answer each caller with what their
+ *     `/status`, `/link`). `/me` and `/status` answer each caller with what their
  *     standing allows (`commands-caller.ts`);
  *   - `chat`: anyone the Route admits — the command stays inside the Route's
  *     configuration, which its publisher was authorized to delegate;
@@ -150,6 +150,15 @@ export const CHANNEL_COMMANDS = [
     directOnly: false,
     usage: "/me",
     description: "your channel id, and your access here",
+  },
+  {
+    name: "link",
+    aliases: [],
+    args: true,
+    access: "public",
+    directOnly: false,
+    usage: "/link [code]",
+    description: "link your chat account to your Hub account; without a code, the steps",
   },
   {
     name: "cowork",
@@ -322,7 +331,7 @@ export function commandRefusalText(commandLabel: string, privilege: string): str
   return `${commandLabel} needs ${needs} (${privilege}). Ask an admin, or send /me to see your access.`;
 }
 
-/** Answered for anyone, before the Route's gates: `/help`, `/me`, `/status`. */
+/** Answered for anyone, before the Route's gates: `/help`, `/me`, `/status`, `/link`. */
 export function isPublicChannelCommand(command: Pick<ChannelTextCommand, "name">): boolean {
   return channelCommandSpec(command.name).access === "public";
 }
@@ -348,12 +357,10 @@ const COMMAND_ALIASES = new Map<string, ChannelCommandName>(
 );
 
 export function isReservedChannelCommand(name: string): boolean {
-  return COMMAND_ALIASES.has(name.toLowerCase()) || /^(approve|deny|clisbot|link)$/iu.test(name);
+  return COMMAND_ALIASES.has(name.toLowerCase()) || /^(approve|deny|clisbot)$/iu.test(name);
 }
 
-const COMMAND_VERB_SOURCE = [...COMMAND_ALIASES.keys(), "approve", "deny", "link", "clisbot"].join(
-  "|",
-);
+const COMMAND_VERB_SOURCE = [...COMMAND_ALIASES.keys(), "approve", "deny", "clisbot"].join("|");
 
 /**
  * Normalize the mention/gluing forms a channel client can prepend or attach
@@ -485,6 +492,10 @@ export function parseChannelTextCommand(text: string): ChannelTextCommand | null
   if (match === null || match[1] === undefined) return null;
   const name = COMMAND_ALIASES.get(match[1].toLowerCase());
   if (name === undefined) return null;
+  // "link" is an everyday word, so it is a command only with its prefix. The
+  // caller has already taken a well-formed code (`parseChannelIdentityLinkCode`);
+  // anything else after `/link` is a mistyped one and must not reach an agent.
+  if (name === "link" && !/^\s*[/\\]/u.test(normalized)) return null;
   // The closed alias registry has already validated this discriminant.
   const argument = match[2]?.trim();
   if (argument === undefined || argument === "") return { name } as ChannelTextCommand;
@@ -495,9 +506,13 @@ export function parseChannelTextCommand(text: string): ChannelTextCommand | null
   return { name, value: argument } as ChannelTextCommand;
 }
 
-/** The help text is generated from the same registry as parsing and gating. */
-export function textCommandHelpText(routeKind?: "agent" | "workflow"): string {
+/**
+ * The help text is generated from the same registry as parsing and gating. A
+ * sender who is not linked yet gets the first-link guide above the list.
+ */
+export function textCommandHelpText(routeKind?: "agent" | "workflow", linkGuide?: string): string {
   return [
+    ...(linkGuide === undefined ? [] : [linkGuide, ""]),
     "Commands:",
     ...CHANNEL_COMMANDS.filter((command) => routeKind !== "workflow" || !command.directOnly).map(
       (command) => `- \`${command.usage}\` — ${command.description}`,

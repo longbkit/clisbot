@@ -14,6 +14,7 @@ import type { CompiledAudienceRule } from "./config/audience.js";
 import type { CompiledChannelAccount, CompiledRoute } from "./config/compile.js";
 import type { EffectiveDefaults } from "./config/inheritance.js";
 import { commandAccessRequest } from "./commands-context.js";
+import { commandHere, identityLinkGuideText } from "./commands-link.js";
 import { routeLabel } from "./commands-route-default.js";
 import type { ChannelPlaneDeps, InboundMessage } from "./plane/types.js";
 import { accessGateAllows, mayUseChannelRoute } from "./policy/gate.js";
@@ -94,6 +95,17 @@ async function routeAdmission(input: {
     : { admitted: false, refusal: "no Rule of the Route lets this sender in" };
 }
 
+/** The first-link guide `/help` opens with; absent for a linked sender, or a Hub that links nobody. */
+export function helpLinkGuide(
+  plane: Pick<ChannelPlaneDeps, "consumeChannelIdentityChallenge">,
+  caller: Pick<CommandCaller, "member">,
+  message: Pick<InboundMessage, "channel">,
+): string | undefined {
+  return caller.member !== undefined || plane.consumeChannelIdentityChallenge === undefined
+    ? undefined
+    : identityLinkGuideText(message.channel);
+}
+
 /** Admitted and linked: the caller may see the session and their privileges. */
 export function callerSeesSession(caller: CommandCaller): boolean {
   return caller.admitted && caller.member !== undefined;
@@ -169,7 +181,9 @@ export async function meText(input: {
   const { caller, message } = input;
   const lines = [
     senderIdLine(message),
-    caller.member === undefined ? "Hub account: not linked" : `Hub account: ${caller.member.name}`,
+    caller.member === undefined
+      ? `Hub account: not linked. Send ${commandHere(message, "link")} for the steps.`
+      : `Hub account: ${caller.member.name}`,
     verdictLine(caller, "this chat's ID (/status)"),
     ...managerLines(caller),
   ];

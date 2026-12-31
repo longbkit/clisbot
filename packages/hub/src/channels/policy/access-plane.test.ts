@@ -347,6 +347,7 @@ describe("allowlist enforcement", () => {
     await deliver(harness, dm({ senderIdentity: STRANGER, text: "hello again" }));
     assert.equal(harness.posted.length, 1);
     assert.match(harness.posted[0] ?? "", /can't use this bot here yet/u);
+    assert.match(harness.posted[0] ?? "", /send `\/link` for the steps/u);
     assert.equal(harness.created.length, 0);
     await harness.plane.stop();
   });

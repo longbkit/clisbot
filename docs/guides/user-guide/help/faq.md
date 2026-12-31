@@ -16,7 +16,9 @@ The commands below use the example home `~/.clisbot-dev-01`; replace it with you
 | Slack connected but no reply                          | Check that the owner is linked, the bot is in the channel, the message has an `@mention`, Slack events/scopes are set, and Codex is signed in on the daemon machine. A successful outbound test does not prove the inbound path works.                                                     |
 | New command/flag not recognized                       | Rebuild and use `./packages/cli/bin/clisbot` from the repo; check you are not calling an old global CLI.                                                                                                                                                                                   |
 
-**Lost or expired `/link` code:** run the command below again. If the owner is not linked yet, the Hub issues a new code valid for 10 minutes and invalidates the old one; no token needed. If the owner is already linked, nothing changes.
+**Link your own chat account:** open **Settings → Account → Chat accounts → Manage**, choose **Where you chat**, press **Create link code**, then send the code to the bot: `\link <code>` in a Slack DM, `/link <code>` in a Telegram DM. `/link` without a code (`\link` in Slack) shows every step for that channel.
+
+**Lost or expired owner `/link` code:** run the command below again. If the owner is not linked yet, the Hub issues a new code valid for 10 minutes and invalidates the old one; no token needed. If the owner is already linked, nothing changes.
 
 ```bash
 clisbot bot start --home "$HOME/.clisbot-dev-01"

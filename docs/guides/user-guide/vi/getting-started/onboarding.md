@@ -58,7 +58,7 @@ Lệnh khởi động daemon và Hub nếu cần, tạo workspace + template + a
 
 ## 3. Hoàn tất liên kết owner
 
-Nếu output có **ACTION REQUIRED**, dùng tài khoản Slack của bạn gửi riêng lệnh `/link ...` được in ra cho bot. Mã **dùng một lần, hạn 10 phút**; output ghi giờ hết hạn. Sau đó DM bot để gửi yêu cầu; trong channel bot đã tham gia, dùng `@mention`.
+Nếu output có **ACTION REQUIRED**, dùng tài khoản Slack của bạn gửi riêng lệnh `/link ...` được in ra cho bot, đổi dấu `/` thành `\` (`\link ...`) vì Slack không chuyển tin nhắn bắt đầu bằng `/` tới bot. Mã **dùng một lần, hạn 10 phút**; output ghi giờ hết hạn. Sau đó DM bot để gửi yêu cầu; trong channel bot đã tham gia, dùng `@mention`.
 
 Nếu đã biết chắc Slack Member ID của owner, có thể thêm `--owner-identity YOUR_SLACK_MEMBER_ID` lúc init để không cần bước link. Token của bot không chứng minh ai là owner. Identity đã liên kết được giữ lại; người khác không tự có quyền owner.
 

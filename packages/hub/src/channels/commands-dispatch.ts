@@ -28,10 +28,12 @@ import {
 import {
   callerChatLines,
   callerSeesSession,
+  helpLinkGuide,
   meText,
   resolveCommandCaller,
   type CommandCaller,
 } from "./commands-caller.js";
+import { linkCommandText } from "./commands-link.js";
 import {
   runConfigurationCommand,
   resolveConversationConfiguration,
@@ -110,8 +112,9 @@ export class ChannelCommandDispatcher {
     context: LifecycleCommandContext,
   ): Promise<CommandResult> {
     try {
-      if (command.name === "help")
-        return this.reply(context, textCommandHelpText(context.route.target.kind), "help");
+      if (command.name === "help") return this.reply(context, await this.help(context), "help");
+      if (command.name === "link")
+        return this.reply(context, linkCommandText(context.message.channel, command.value), "link");
       if (command.name === "me") {
         const caller = await this.callerOf(context);
         return this.reply(
@@ -676,6 +679,14 @@ export class ChannelCommandDispatcher {
         store: this.deps.store.access,
         ...context,
       }))
+    );
+  }
+
+  private async help(context: LifecycleCommandContext): Promise<string> {
+    const caller = await this.callerOf(context);
+    return textCommandHelpText(
+      context.route.target.kind,
+      helpLinkGuide(this.deps.plane, caller, context.message),
     );
   }
 

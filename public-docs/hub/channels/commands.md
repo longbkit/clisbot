@@ -154,13 +154,26 @@ Adding/removing shortcuts needs `approval.config`. Platform command names are re
 
 ## Identity and approvals
 
-`/status` (`/state`) shows chat/thread/topic IDs and whether you can talk here. An admitted, linked Hub Member also sees session details. `/me` shows your sender ID and linked Member's access. In Telegram and other channels that hide group members' IDs, send `/me` in a DM. Give these IDs to an admin when asking for access. Use [`/link <code>` from the Managed access identity-linking flow](/docs/hub/managed-access#link-your-chat-account) to connect your channel identity to your Hub Member.
-
-`/help`, `/me` and `/status` answer anyone by default, including senders a Rule refuses. The operator can restrict them to admitted senders/managers. Other chat controls need Route admission; configuration, location and approval commands additionally check the permissions described above. An unlinked identity uses the Guest group's grants, which are empty by default.
+`/status` (`/state`) shows chat/thread/topic IDs and whether you can talk here. An admitted, linked Hub Member also sees session details. `/me` shows your sender ID and linked Member's access. In Telegram and other channels that hide group members' IDs, send `/me` in a DM. Give these IDs to an admin when asking for access. `/help`, `/me`, `/status` and `/link` answer anyone by default, including senders a Rule refuses. The operator can restrict them to admitted senders/managers. Other chat controls need Route admission; configuration, location and approval commands additionally check the permissions described above. An unlinked identity uses the Guest group's grants, which are empty by default.
 
 `/approve` allows the newest pending permission request; `/approve <id>` targets one. `/deny [id]` refuses it. Answer an Agent question with `/approve <id> use the staging database`. Permission approvals need the open prompt's authority; questions can be answered by participants the Route admits. Buttons work where supported; [WhatsApp](/docs/hub/channels/whatsapp) also uses reactions.
 
 If an acknowledgement is lost or the bot reports an interrupted command, inspect `/status` or the app before sending a new command message: the first may already have changed the session.
+
+## Link your account
+
+[Create a code in the app](/docs/hub/managed-access#link-your-chat-account), then send it as one message from your own chat account. `/link` without a code answers with the steps; so does `/help` until you are linked.
+
+| Channel                 | Direct message                                 | Group or channel                 |
+| ----------------------- | ---------------------------------------------- | -------------------------------- |
+| Slack                   | `\link <code>`; Slack blocks a leading `/`     | `@yourbot /link <code>`          |
+| Telegram                | `/link <code>`                                 | `/link@yourbot <code>`           |
+| Discord                 | `/clisbot` with `command` set to `link <code>` | Same, or `@yourbot /link <code>` |
+| Google Chat             | `\link <code>`                                 | `@yourbot /link <code>`          |
+| Feishu / Lark, WhatsApp | `/link <code>`                                 | `@yourbot /link <code>`          |
+| Zalo                    | `/link <code>`                                 | Use the direct message           |
+
+Prefer a direct message: it keeps the code private. One link covers a whole Slack workspace, or every Telegram, Discord or Google Chat bot of the organization. Feishu, Zalo and WhatsApp bots are linked one at a time.
 
 ## Channel invocation
 
