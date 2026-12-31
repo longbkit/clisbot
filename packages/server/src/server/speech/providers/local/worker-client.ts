@@ -211,20 +211,26 @@ export class LocalSpeechWorkerClient {
     };
   }
 
-  transcribeVoice(audio: Buffer, format: string): Promise<LocalSpeechTranscriptionResult> {
+  transcribeVoice(
+    audio: Buffer,
+    format: string,
+    language?: string,
+  ): Promise<LocalSpeechTranscriptionResult> {
     return this.sendRequest<LocalSpeechTranscriptionResult>({
       type: "stt.transcribe",
       config: this.config,
       model: "voice",
       audio: bufferToWorkerBytes(audio),
       format,
+      ...(language ? { language } : {}),
     });
   }
 
   async createSession(
     kind: LocalSpeechSessionKind,
     emitter: EventEmitter,
-  ): Promise<{ sessionId: string; requiredSampleRate: number }> {
+    language?: string,
+  ): Promise<{ sessionId: string } & LocalSpeechCreateSessionResult> {
     const sessionId = randomUUID();
     this.activeSessionIds.add(sessionId);
     this.sessionEmitters.set(sessionId, emitter);
@@ -234,8 +240,15 @@ export class LocalSpeechWorkerClient {
         config: this.config,
         sessionId,
         kind,
+        ...(language ? { language } : {}),
       });
-      return { sessionId, requiredSampleRate: result.requiredSampleRate };
+      return {
+        sessionId,
+        requiredSampleRate: result.requiredSampleRate,
+        ...(result.batchCommitEverySeconds !== undefined
+          ? { batchCommitEverySeconds: result.batchCommitEverySeconds }
+          : {}),
+      };
     } catch (err) {
       this.activeSessionIds.delete(sessionId);
       this.sessionEmitters.delete(sessionId);
@@ -611,12 +624,12 @@ export class WorkerBackedSpeechToTextProvider implements SpeechToTextProvider {
     private readonly kind: Extract<LocalSpeechSessionKind, "voiceStt" | "dictationStt">,
   ) {}
 
-  createSession(_params: {
+  createSession(params: {
     logger: pino.Logger;
     language?: string;
     prompt?: string;
   }): StreamingTranscriptionSession {
-    return new WorkerBackedTranscriptionSession(this.client, this.kind);
+    return new WorkerBackedTranscriptionSession(this.client, this.kind, params.language);
   }
 }
 
@@ -635,12 +648,14 @@ class WorkerBackedTranscriptionSession
   implements StreamingTranscriptionSession
 {
   public requiredSampleRate = DEFAULT_LOCAL_SAMPLE_RATE;
+  public batchCommitEverySeconds: number | undefined;
   private connectedSessionId: string | null = null;
   private connecting: Promise<void> | null = null;
 
   constructor(
     private readonly client: LocalSpeechWorkerClient,
     private readonly kind: Extract<LocalSpeechSessionKind, "voiceStt" | "dictationStt">,
+    private readonly language?: string,
   ) {
     super();
   }
@@ -657,9 +672,10 @@ class WorkerBackedTranscriptionSession
 
   private async connectRemoteSession(): Promise<void> {
     try {
-      const result = await this.client.createSession(this.kind, this);
+      const result = await this.client.createSession(this.kind, this, this.language);
       this.connectedSessionId = result.sessionId;
       this.requiredSampleRate = result.requiredSampleRate;
+      this.batchCommitEverySeconds = result.batchCommitEverySeconds;
     } finally {
       this.connecting = null;
     }
