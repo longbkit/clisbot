@@ -47,6 +47,7 @@ import {
 } from "../bindings/index.js";
 import { buttonValue, cardIdFor } from "../approvals/card.js";
 import { mintChannelCommandButton } from "../command-buttons.js";
+import { identityLinkGuideText } from "../commands-link.js";
 import { textCommandHelpText } from "../commands.js";
 import { createChannelPlane } from "../execution.js";
 
@@ -1070,6 +1071,54 @@ describe("workflow route", () => {
     });
     await harness.plane.onInbound({ channel: "slack", accountId: ACCOUNT_ID, ctxPayload: {} });
     assert.equal(consumed, 1, "a DM always addresses this bot");
+    await harness.plane.stop();
+  });
+
+  it("answers /help and a bare /link with the first-link steps until the sender is linked", async () => {
+    let member: { memberId: string; name: string } | undefined;
+    const harness = makeHarness({
+      account: makeAccount(makeRoute()),
+      consumeChannelIdentityChallenge: async () => "invalid",
+      commandAccess: {
+        resolveChannelMember: async () => member,
+        authorizeChannelPrivilege: async () => ({ allowed: true }),
+      } as unknown as NonNullable<ChannelPlaneDeps["commandAccess"]>,
+    });
+    await harness.plane.start(harness.fake.daemon, store);
+    const conversation = {
+      kind: "dm" as const,
+      id: "D0LINK",
+      rootConversationId: "D0LINK",
+      threadId: null,
+    };
+    let sender = 0;
+    const send = async (text: string, ctxPayload: Record<string, unknown> = {}) => {
+      // A new sender each time: a stranger gets one answer per command per 30 seconds.
+      sender += 1;
+      harness.next.message = message({
+        text,
+        conversation,
+        senderIdentity: `slack:U0NEW${sender}`,
+      });
+      await harness.plane.onInbound({ channel: "slack", accountId: ACCOUNT_ID, ctxPayload });
+      return harness.posted.at(-1) ?? "";
+    };
+    const guide = identityLinkGuideText("slack");
+
+    assert.equal(await send("\\help"), textCommandHelpText("agent", guide));
+    assert.equal(await send("\\link"), guide);
+    assert.match(await send("\\link my code"), /^That is not a link code\./u);
+    assert.match(await send("\\link ABCDE-23456"), /invalid or expired.*`\\link`/u);
+    // Slack's native `/clisbot link <code>` carries no slash in its text.
+    const native = {
+      EventKind: "command",
+      EventFacts: { command: { name: "link", args: "ABCDE-23456" } },
+    };
+    assert.match(await send("<@U0ALICE> link ABCDE-23456", native), /invalid or expired/u);
+
+    member = { memberId: "member-1", name: "Linked Member" };
+    assert.equal(await send("\\help"), textCommandHelpText("agent"));
+    assert.equal(harness.fake.created.length, 0);
     await harness.plane.stop();
   });
 

@@ -161,6 +161,16 @@ describe("parseChannelIdentityLinkCode", () => {
     assert.equal(parseChannelIdentityLinkCode("/link two words"), null);
     assert.equal(parseChannelIdentityLinkCode("link ABCDE-23456"), null);
   });
+
+  it("reads /link without a usable code as the guide, and prose as prose", () => {
+    expect(parseChannelTextCommand("/link")).toEqual({ name: "link" });
+    expect(parseChannelTextCommand("/link two words")).toEqual({
+      name: "link",
+      value: "two words",
+    });
+    expect(parseChannelTextCommand("link")).toBeNull();
+    expect(parseChannelTextCommand("link the PR to the issue")).toBeNull();
+  });
 });
 
 describe("parseChannelTextCommand", () => {
@@ -259,7 +269,8 @@ it("keeps every registered alias and addressing form in the shared vocabulary", 
   for (const command of CHANNEL_COMMANDS) {
     for (const name of [command.name, ...command.aliases]) {
       for (const text of [
-        name,
+        // "link" is an everyday word: a command only with its prefix.
+        ...(name === "link" ? [] : [name]),
         `/${name}`,
         `\\${name}`,
         `@bot/${name}`,
@@ -273,4 +284,9 @@ it("keeps every registered alias and addressing form in the shared vocabulary", 
   }
   expect(parseChannelTextCommand("@all /status")).toBeNull();
   expect(parseChannelTextCommand("@everyone /status")).toBeNull();
+});
+
+it("puts the first-link guide above the command list only when it is given one", () => {
+  expect(textCommandHelpText("agent", "GUIDE")).toBe(`GUIDE\n\n${textCommandHelpText("agent")}`);
+  expect(textCommandHelpText("workflow")).toContain("/link [code]");
 });

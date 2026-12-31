@@ -15,6 +15,24 @@ you type them in. The full list and what each needs is the
 - If a command needs a permission you don't have, the bot says so and does
   nothing — nothing changes silently.
 
+## Link your account the first time
+
+Linking tells the bot which Hub account you are, so your own access applies in
+the chat. You need a Hub account in the bot's organization first.
+
+1. In the app, open **Settings → Account → Chat accounts → Manage**, choose
+   **Where you chat**, and press **Create link code**. The code works once, for
+   10 minutes.
+2. Send it to the bot from your own chat account: `\link <code>` in a Slack DM,
+   `/link <code>` in a Telegram DM. For groups and other channels see the
+   [table](../../../public-docs/hub/channels/commands.md#link-your-account).
+3. The bot answers "Identity linked". `/me` (`\me` on Slack) names your Hub
+   account from then on.
+
+`/link` without a code repeats these steps for the channel you are in, with the
+common problems. Linking gives no access by itself; if the bot still refuses you,
+send your Hub admin what `/me` and `/status` answer.
+
 ## Move between the channel and the app
 
 `/cowork` replies with a link that opens this conversation's agent session in the

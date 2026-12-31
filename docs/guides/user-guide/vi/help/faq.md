@@ -16,7 +16,9 @@ Các lệnh dưới đây dùng home ví dụ `~/.clisbot-dev-01`; thay bằng h
 | Slack đã kết nối nhưng không trả lời                    | Kiểm tra owner linked, bot đã vào channel, có `@mention`, event/quyền Slack và Codex đã đăng nhập trên máy daemon. Test gửi ra thành công chưa chứng minh chiều nhận vào chạy.                                                                       |
 | Command/flag mới không nhận biết                        | Build lại và dùng `./packages/cli/bin/clisbot` tại repo; kiểm tra có đang gọi nhầm CLI global cũ.                                                                                                                                                    |
 
-**Mất/hết hạn mã `/link`:** chạy lại lệnh dưới. Nếu owner chưa linked, Hub cấp mã mới hạn 10 phút và vô hiệu mã cũ; không cần token. Nếu đã linked thì giữ nguyên.
+**Liên kết tài khoản chat của bạn:** mở **Settings → Account → Chat accounts → Manage**, chọn **Where you chat**, bấm **Create link code**, rồi gửi mã cho bot: `\link <mã>` khi nhắn riêng trên Slack, `/link <mã>` khi nhắn riêng trên Telegram. Gõ `/link` không kèm mã (`\link` trên Slack) để xem đủ các bước cho kênh đó.
+
+**Mất/hết hạn mã `/link` của owner:** chạy lại lệnh dưới. Nếu owner chưa linked, Hub cấp mã mới hạn 10 phút và vô hiệu mã cũ; không cần token. Nếu đã linked thì giữ nguyên.
 
 ```bash
 clisbot bot start --home "$HOME/.clisbot-dev-01"

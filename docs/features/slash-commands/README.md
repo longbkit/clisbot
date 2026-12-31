@@ -38,7 +38,7 @@ group:
 
 | Privilege         | What it unlocks                                                                                                | Commands                                                                                                                                                  |
 | ----------------- | -------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| _public_          | anyone, even a sender no Rule admits; each sees what their standing allows ([below](#what-status-and-me-show)) | `/help`, `/me`, `/status`                                                                                                                                 |
+| _public_          | anyone, even a sender no Rule admits; each sees what their standing allows ([below](#what-status-and-me-show)) | `/help`, `/me`, `/status`, `/link`                                                                                                                        |
 | `channel.use`     | chat with the Route's Agent — the baseline to give a Guest                                                     | `/stop`, `/new`, `/followup` (this conversation), `/steer`, `/queue`, `/skill`, `/command` (list/search/run), `/fork`, `/side`, `/quick`, `/routedefault` |
 | `agent.interact`  | change or leave the Route's configuration                                                                      | `/cowork`, `/agent`, `/model`, `/provider`, `/effort`, `/permission`                                                                                      |
 | `agent.create`    | bring a session from elsewhere                                                                                 | `/resume`                                                                                                                                                 |
@@ -173,7 +173,8 @@ or schema migration is required.
 | `/new`                                  | Clear the binding; the next message starts fresh. `/new <message>` starts immediately.                                                                 | channel.use             |
 | `/agent [<name>]`                       | Switch the conversation's agent. Apply an **agent profile** bounded by the caller's configuration grant ([below](#agent-profiles-and-the-route-menu)). | agent.interact + grant² |
 | `/model [<name>]`                       | Bare: current/next configuration. Add `list` or `search` to discover; `<name>` switches the model.                                                     | agent.interact + grant² |
-| `/help`                                 | This command list.                                                                                                                                     | — (public)              |
+| `/help`                                 | This command list, under the first-link steps while the sender is not linked.                                                                          | — (public)              |
+| `/link [code]`                          | Link the sender to their Hub account ([below](#linking-an-account)); without a usable code, the steps for this channel.                                | — (public)              |
 | `/approve [id] [answer]` · `/deny [id]` | Answer the newest open approval, or the one named by `<id>`.                                                                                           | approval authority¹     |
 
 Slack: if `/…` collides with a native command, use the backslash form —
@@ -266,6 +267,19 @@ cannot see each other's IDs (Telegram and the other non-Slack/Discord
 channels), `/me` asks for a DM instead of printing the ID. Set
 `defaults.interaction.publicCommands: false` on the organization or the
 Connection to answer only admitted senders and managers.
+
+### Linking an account
+
+A person creates a code in the app and sends `/link <code>` to the bot. The guide
+in `commands-link.ts` is written per channel, because Slack never delivers a
+message that starts with `/` and also owns `/me`: a Slack DM needs `\link`, a
+channel needs a leading mention. Every spelling the guide teaches is checked
+against the parser in `commands-link.test.ts`. `clisbot channels --help` and
+`clisbot bot --help` carry a shorter copy (`packages/cli/src/commands/channels/link-help.ts`);
+change both together.
+
+`link` needs its `/` or `\`, since "link the PR" is a prompt. After the prefix,
+text that is not a code gets the guide and never reaches an agent.
 
 ## Starting sessions
 

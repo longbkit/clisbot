@@ -59,12 +59,14 @@ import { ChannelCommandDispatcher } from "./commands-dispatch.js";
 import { commandReplyAddress } from "./commands-context.js";
 import {
   answersPublicCommand,
+  helpLinkGuide,
   callerChatLines,
   meText,
   PublicCommandThrottle,
   resolveCommandCaller,
   type CommandCaller,
 } from "./commands-caller.js";
+import { channelLabel, commandHere, linkCommandText, notAdmittedText } from "./commands-link.js";
 import { expandDynamicCommand } from "./commands-extension.js";
 import {
   admitFollowUp,
@@ -115,7 +117,7 @@ import type {
   PlaneLogger,
   StreamContext,
 } from "./plane/types.js";
-import { CHANNEL_CATALOG, isSupportedChannel } from "./catalog.js";
+import { isSupportedChannel } from "./catalog.js";
 import { ChannelWorkflowRequestPayloadSchema } from "../triggers/channel/provider.js";
 
 /**
@@ -234,9 +236,6 @@ export type ChannelPlaneSnapshot = Pick<
   "channelRevisionId" | "controlPlane" | "resolveAgentSpec" | "resolveAgentAccessTarget"
 >;
 
-const NOT_ADMITTED_TEXT =
-  "You can't use this bot here yet. Link your account with /link, or ask an admin for access. /me shows what you have.";
-
 /** The refusal inside a thread another Route owns; Routes are named by position, as in the app. */
 function boundThreadRefusalText(account: CompiledChannelAccount, route: CompiledRoute): string {
   const position = account.routes.indexOf(route) + 1;
@@ -252,23 +251,34 @@ function rootKindOf(kind: InboundMessage["conversation"]["kind"]): "dm" | "chann
   return kind;
 }
 
+/** The code of a `/link <code>`: from the text, or from a native command's facts (Slack's carry no `/`). */
+function identityLinkCodeOf(text: string, inbound: InboundKindReading): string | null {
+  const command = inbound.kind === "command" ? inbound.facts.command : undefined;
+  return (
+    parseChannelIdentityLinkCode(text) ??
+    (command === undefined
+      ? null
+      : parseChannelIdentityLinkCode(`/${command.name} ${command.args ?? ""}`))
+  );
+}
+
 function identityLinkReplyText(
   status: "linked" | "already_linked" | "identity_conflict" | "invalid",
-  channel: string,
+  message: InboundMessage,
 ): string {
-  if (status === "linked") return `Identity linked. ${identityLinkReach(channel)}`;
+  if (status === "linked") return `Identity linked. ${identityLinkReach(message.channel)}`;
   if (status === "already_linked") {
     return "This identity is already linked to your Hub account.";
   }
   if (status === "identity_conflict") {
-    return "This provider identity is already linked to another Hub account.";
+    return "This provider identity is already linked to another Hub account. Unlink it from that account first, then create a new code.";
   }
-  return "That link code is invalid or expired, or was created for another workspace or bot. Create a new code in Clisbot Settings.";
+  return `That link code is invalid or expired, or was created for another workspace or bot. Create a new code in the Clisbot app: Settings → Account → Chat accounts → Manage. Send ${commandHere(message, "link")} for all the steps.`;
 }
 
 /** How far the new link reaches, so people neither re-link each bot nor assume a bot-scoped link covers the rest. */
 function identityLinkReach(channel: string): string {
-  const label = CHANNEL_CATALOG.find(({ id }) => id === channel)?.label ?? channel;
+  const label = channelLabel(channel);
   const access = "What you can do still follows the Channel access assigned to your Hub account.";
   const scope = CHANNEL_IDENTITY_REALM_SCOPE[channel as IdentityChannel];
   if (scope === "tenant") {
@@ -377,7 +387,7 @@ export function createChannelPlane(deps: ChannelPlaneDeps): ChannelPlane {
         // (`inbound.editNotifications: all`); everything else is settled.
         if (roomEvent !== undefined) return roomEvent;
       }
-      const identityCode = parseChannelIdentityLinkCode(message.text);
+      const identityCode = identityLinkCodeOf(message.text, inbound);
       if (identityCode !== null && deps.consumeChannelIdentityChallenge !== undefined) {
         // A code redeems through any bot of its identity realm, but only the
         // addressed bot answers it, and an unaddressed code is never forwarded
@@ -956,7 +966,7 @@ export function createChannelPlane(deps: ChannelPlaneDeps): ChannelPlane {
       ...(message.conversation.threadId === null
         ? {}
         : { threadId: message.conversation.threadId }),
-      text: identityLinkReplyText(status, channelName(account)),
+      text: identityLinkReplyText(status, message),
     });
     if (!response.ok) {
       logger.warn("channel identity link reply failed", {
@@ -1154,7 +1164,7 @@ export function createChannelPlane(deps: ChannelPlaneDeps): ChannelPlane {
       channel: channelName(account),
       accountId: account.accountId,
       ...commandReplyAddress(message, route.defaults),
-      text: boundThread ? boundThreadRefusalText(account, route) : NOT_ADMITTED_TEXT,
+      text: boundThread ? boundThreadRefusalText(account, route) : notAdmittedText(message),
     });
   }
 
@@ -1701,7 +1711,10 @@ export function createChannelPlane(deps: ChannelPlaneDeps): ChannelPlane {
     account: CompiledChannelAccount,
     caller: CommandCaller,
   ): Promise<string> {
-    if (command.name === "help") return textCommandHelpText();
+    if (command.name === "help") {
+      return textCommandHelpText(undefined, helpLinkGuide(deps, caller, message));
+    }
+    if (command.name === "link") return linkCommandText(message.channel, command.value);
     if (command.name === "me") {
       return meText({ plane: deps, message, account, route: undefined, caller });
     }

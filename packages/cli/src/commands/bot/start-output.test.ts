@@ -44,6 +44,10 @@ it("puts required identity linking before infrastructure details and explains ex
   expect(text).toContain("10 min remaining");
   expect(text).toContain("2026-09-06 12:10:00 UTC");
   expect(text).toContain("/link TEST-CODE");
+  // Slack never delivers a message that starts with `/`.
+  expect(text).toContain("\\link TEST-CODE");
+  expect(text).toContain("@bot /link TEST-CODE");
+  expect(render({ ...bot, channel: "telegram" })).not.toContain("\\link");
   expect(text).toContain(bot.ownerLinkRenewCommand);
   expect(text).toContain("invalidates the previous code");
   expect(text).not.toContain("\u001b[");

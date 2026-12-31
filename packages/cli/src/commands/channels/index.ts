@@ -23,6 +23,7 @@ import {
   type ChannelRemoveResult,
   type ChannelStatusAccount,
 } from "./client.js";
+import { addLinkHelp } from "./link-help.js";
 import { channelCredentialFromFile, readSecretFile } from "./secret-file.js";
 
 const channelsAddSchema: OutputSchema<ChannelAddResult> = {
@@ -251,5 +252,5 @@ export function createChannelsCommand(): Command {
     ),
   ).action(withOutput(runChannelsStatusCommand));
 
-  return channels;
+  return addLinkHelp(channels);
 }
