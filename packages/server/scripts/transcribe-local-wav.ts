@@ -18,14 +18,16 @@ interface CliOptions {
   outPath?: string;
   model: LocalSttModelId;
   modelsDir: string;
+  language?: string;
 }
 
 function usage(): string {
   return [
-    "Usage: npm run speech:transcribe:local -- <wavPath> [--out <outPath>] [--model <modelId>] [--models-dir <dir>]",
+    "Usage: npm run speech:transcribe:local -- <wavPath> [--out <outPath>] [--model <modelId>] [--models-dir <dir>] [--language <code>]",
     "",
     "Examples:",
     "  npm run speech:transcribe:local -- ./sample.wav",
+    "  npm run speech:transcribe:local -- ./sample.wav --model tinyasr-vi --language vi",
     "  npm run speech:transcribe:local -- ./sample.wav --out ./tmp/sample.transcript.txt",
     "",
     "Env fallbacks:",
@@ -51,6 +53,7 @@ function parseArgs(argv: string[]): CliOptions {
   let outPath: string | undefined;
   let model = LocalSttModelIdSchema.parse(DEFAULT_LOCAL_STT_MODEL);
   let modelsDir = defaultModelsDir;
+  let language: string | undefined;
 
   for (let i = 0; i < argv.length; i++) {
     const arg = argv[i];
@@ -85,6 +88,16 @@ function parseArgs(argv: string[]): CliOptions {
       continue;
     }
 
+    if (arg === "--language") {
+      const next = argv[i + 1];
+      if (!next) {
+        throw new Error("--language requires a value");
+      }
+      language = next.trim();
+      i += 1;
+      continue;
+    }
+
     if (arg.startsWith("-")) {
       throw new Error(`Unknown option: ${arg}`);
     }
@@ -101,6 +114,7 @@ function parseArgs(argv: string[]): CliOptions {
     ...(outPath ? { outPath } : {}),
     model,
     modelsDir,
+    ...(language ? { language } : {}),
   };
 }
 
@@ -152,7 +166,9 @@ async function main(): Promise<void> {
     }
 
     const audio = await readFile(options.wavPath);
-    const manager = new STTManager("dev-local-wav-transcribe", logger, runtime.sttService);
+    const manager = new STTManager("dev-local-wav-transcribe", logger, runtime.sttService, {
+      language: options.language,
+    });
     const result = await manager.transcribe(audio, "audio/wav", {
       label: "dev-local-wav-transcribe",
     });

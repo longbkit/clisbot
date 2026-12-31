@@ -2974,6 +2974,15 @@ export class Session {
     return this.authorization.listPermissions();
   }
 
+  public canManageUsage(): boolean {
+    return (
+      !this.resourceAuthorizer.isRestricted() &&
+      this.authorization.isLeaseActive() &&
+      this.authorization.allowsPermission("daemon.read") &&
+      this.authorization.allowsPermission("daemon.manage")
+    );
+  }
+
   public canUseConnectedHosts(): boolean {
     // Saved links carry daemon-owned credentials, not this caller's Project grant.
     // Do not delegate them until destination actor/lease authority can be preserved.

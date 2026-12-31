@@ -92,6 +92,16 @@ describe("resolveUsageView", () => {
     ).toEqual({ kind: "error", message: "boom" });
   });
 
+  it("hides old reports when the Host stops sharing usage with a member", () => {
+    const view = resolveUsageView({
+      hostLabel: "Laptop",
+      isConnected: true,
+      supportsUsage: true,
+      query: { ...ready([entry({})]), error: new Error("Usage is off on this host.") },
+    });
+    expect(view).toEqual({ kind: "error", message: "Usage is off on Laptop." });
+  });
+
   it("shows a failed Refresh all alongside the reports still on screen", () => {
     const reports = [entry({})];
     expect(

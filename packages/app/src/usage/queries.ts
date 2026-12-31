@@ -20,6 +20,7 @@ import { useSessionStore, type SessionState } from "@/stores/session-store";
 import { useUsageSetting } from "./setting";
 import { usageCopy } from "./copy";
 import {
+  isUsageDisabledError,
   markUsageRefreshFailure,
   replaceReport,
   resolveAgentUsageView,
@@ -179,7 +180,8 @@ export function useHostUsage(serverId: string): { view: UsageView; refresh: () =
     mutationFn: (hostId: string) => refreshReports(queryClient, hostId),
   });
   const { mutate, variables } = mutation;
-  const refresh = useCallback(() => mutate(serverId), [mutate, serverId]);
+  const refreshReportsNow = useCallback(() => mutate(serverId), [mutate, serverId]);
+  const refresh = setting.loadError ? setting.retryLoad : refreshReportsNow;
   const { t } = useTranslation();
   const hostLabel = useHosts().find((host) => host.serverId === serverId)?.label ?? serverId;
   const view = resolveUsageView(
@@ -188,7 +190,9 @@ export function useHostUsage(serverId: string): { view: UsageView; refresh: () =
       enabled: setting.ready ? setting.enabled : undefined,
       isConnected,
       supportsUsage: isSupported,
-      query: toQueryState(query),
+      query: setting.loadError
+        ? { data: undefined, error: setting.loadError, isFetching: false }
+        : toQueryState(query),
       refreshState: variables === serverId ? resolveUsageRefresh(mutation) : "idle",
     },
     t,
@@ -219,7 +223,9 @@ export function useUsageHostReports({
     refetchOnMount: true, // A newly mounted footer can reuse a still-fresh Host summary.
     refetchInterval: shouldPoll ? REPORTS_REFETCH_INTERVAL_MS : false,
   });
-  return setting.enabled ? (query.data ?? NO_REPORTS) : NO_REPORTS;
+  return setting.enabled && !isUsageDisabledError(query.error)
+    ? (query.data ?? NO_REPORTS)
+    : NO_REPORTS;
 }
 
 /** How often an agent's usage is read again; a function decides from what the query holds. */

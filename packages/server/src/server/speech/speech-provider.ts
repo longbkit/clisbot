@@ -38,6 +38,13 @@ export interface StreamingTranscriptionSession {
    */
   requiredSampleRate: number;
 
+  /**
+   * Optional preferred interval (seconds) for batch callers that split long recordings into
+   * several commits. `0` asks for one commit of the whole recording, for engines that already
+   * chunk internally and keep sentence context. Read after `connect()`.
+   */
+  batchCommitEverySeconds?: number;
+
   connect(): Promise<void>;
   appendPcm16(pcm16le: Buffer): void;
   commit(): void;

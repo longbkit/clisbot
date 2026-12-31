@@ -9,6 +9,8 @@ import { useHostRuntimeClient, useHostRuntimeIsConnected } from "@/runtime/host-
 interface UseDaemonConfigResult {
   config: MutableDaemonConfig | null;
   isLoading: boolean;
+  loadError: Error | null;
+  retryLoad: () => void;
   patchConfig: (patch: MutableDaemonConfigPatch) => Promise<MutableDaemonConfig | undefined>;
 }
 
@@ -47,6 +49,8 @@ export function useDaemonConfig(serverId: string | null): UseDaemonConfigResult 
   return {
     config: configQuery.data ?? null,
     isLoading: configQuery.isLoading,
+    loadError: configQuery.error,
+    retryLoad: configQuery.refetch,
     patchConfig,
   };
 }

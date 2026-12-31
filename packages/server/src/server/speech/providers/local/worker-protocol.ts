@@ -30,6 +30,7 @@ export type LocalSpeechWorkerRequest =
       model: "voice" | "dictation";
       audio: LocalSpeechWorkerBytes;
       format: string;
+      language?: string;
     }
   | {
       type: "session.create";
@@ -37,6 +38,7 @@ export type LocalSpeechWorkerRequest =
       config: LocalSpeechWorkerConfig;
       sessionId: string;
       kind: LocalSpeechSessionKind;
+      language?: string;
     }
   | {
       type: "session.append";
@@ -113,6 +115,7 @@ export type LocalSpeechWorkerToParentMessage = LocalSpeechWorkerResponse | Local
 
 export interface LocalSpeechCreateSessionResult {
   requiredSampleRate: number;
+  batchCommitEverySeconds?: number;
 }
 
 export interface LocalSpeechTtsResult {

@@ -610,6 +610,8 @@ Register a usage source from `index.server.ts` with `server.registerUsageSource(
 
 When the host’s **Check usage** switch is off, the daemon rejects usage requests before discovery, without reading logins or calling vendors. Otherwise, the daemon calls discovery for `usage.list_reports`; the client gates this RPC on `server_info.features.usageSources`. The old `provider.usage.list` RPC maps discovered reports for older clients.
 
+The host advertises `usageSetting` only for active, unrestricted Host sessions with both `daemon.read` and `daemon.manage`. Project members and read-only clients can load reports for their allowed providers via `usageSources` without waiting for host settings. The host still enforces **Check usage** on every request.
+
 ## Replace sidebar content
 
 The sidebar view slot is global across hosts, while header and footer contributions retain their

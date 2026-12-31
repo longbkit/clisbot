@@ -82,6 +82,14 @@ const sessionMock = vi.hoisted(() => {
     getPermissions = vi.fn(() => this.args.permissions as string[]);
     canUseQuickChat = vi.fn(() => true);
     canStartLocalHub = vi.fn(() => false);
+    canManageUsage = vi.fn(
+      () =>
+        (this.args.resourceAuthorization as { resourceMode?: string } | undefined)?.resourceMode !==
+          "projects" &&
+        ["daemon.read", "daemon.manage"].every((permission) =>
+          (this.args.permissions as string[]).includes(permission),
+        ),
+    );
     canUseConnectedHosts = vi.fn(
       () =>
         (this.args.resourceAuthorization as { resourceMode?: string } | undefined)?.resourceMode !==
@@ -990,7 +998,7 @@ describe("relay external socket reconnect behavior", () => {
   test("external mode binds the Hub-resolved admission before returning server info", async () => {
     const resolver = vi.fn(async () => ({
       principalId: "member:user-1",
-      permissions: ["workspace.read" as const],
+      permissions: ["daemon.read" as const, "workspace.read" as const],
       resourceMode: "projects" as const,
       projects: new Map<string, never>(),
       leaseId: "00000000-0000-4000-8000-000000000001",
@@ -1018,7 +1026,7 @@ describe("relay external socket reconnect behavior", () => {
     });
     expect(sessionMock.instances).toHaveLength(1);
     expect(sessionMock.instances[0]?.args).toMatchObject({
-      permissions: ["workspace.read"],
+      permissions: ["daemon.read", "workspace.read"],
       resourceAuthorization: {
         resourceMode: "projects",
         leaseId: "00000000-0000-4000-8000-000000000001",
@@ -1029,6 +1037,8 @@ describe("relay external socket reconnect behavior", () => {
       parseSentEnvelope(socket.sent[0]).message?.payload,
     );
     expect(serverInfo?.features?.managedAccessTickets).toBe(true);
+    expect(serverInfo?.features?.usageSetting).toBe(false);
+    expect(serverInfo?.features?.usageSources).toBe(true);
     await server.close();
   });
 
@@ -2043,6 +2053,7 @@ describe("relay external socket reconnect behavior", () => {
       clientId: "cid-stable-project-identity",
     });
 
+    expect(serverInfo.features?.usageSetting).toBe(true);
     expect(serverInfo.features?.stableProjectIdentity).toBe(true);
     expect(serverInfo.features?.canonicalSubmittedPrompts).toBe(true);
     expect(serverInfo.features?.providersSnapshotCwd).toBe(true);

@@ -152,6 +152,10 @@ export function resolveUsageView(
   }
   if (input.enabled === false)
     return { kind: "off", message: t("providerUsage.off", { host: hostLabel }) };
+  if (isUsageDisabledError(query?.error)) {
+    // Members can refresh after an administrator re-enables usage, but cannot turn it on.
+    return { kind: "error", message: t("providerUsage.off", { host: hostLabel }) };
+  }
   if (query?.data) {
     return {
       kind: "ready",
@@ -293,4 +297,9 @@ function usageProblemText(report: UsageReport, t: TFunction): string {
   if (report.status === "error") return report.error;
   if (report.status === "unavailable") return usageCopy.problem(report.problem, new Date(), t);
   return "";
+}
+
+// The existing usage.list_reports response carries only an error string.
+export function isUsageDisabledError(error: unknown): boolean {
+  return error instanceof Error && error.message === "Usage is off on this host.";
 }
