@@ -1,0 +1,1 @@
+ALTER TABLE "channel_reply_capabilities" ADD COLUMN "header_only" boolean DEFAULT false NOT NULL;

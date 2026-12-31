@@ -3,6 +3,7 @@ import { loadBuiltStartServer } from "./build.js";
 import { isHubRequestEnabled } from "./backend.js";
 import { browserAsset } from "./browser-assets.js";
 import { sessionOpenRedirect } from "../channels/session-open-link.js";
+import { channelReplyBearerToken } from "../channels/channel-reply-endpoint.js";
 import { startProductionRuntime, stopProductionRuntime, handleDaemonUpgrade } from "../index.js";
 import {
   startApplication,
@@ -102,7 +103,17 @@ const patterns: [string, RegExp, Endpoint][] = [
     /^\/api\/v1\/users\/[^/]+$/,
     (r, q, s) => r.operations.handleUserEdit(q, decodeSegment(s[3]!)),
   ],
-  ["POST", /^\/mcp\/channel\/[^/]+$/, (r, q, s) => r.operations.handleChannelReplyMcp(q, s[2]!)],
+  [
+    "POST",
+    /^\/mcp\/channel\/?$/,
+    (r, q) => r.operations.handleChannelReplyMcp(q, channelReplyBearerToken(q), "header"),
+  ],
+  // COMPAT(channelMcpPathToken): legacy capabilities only; remove after 2027-01-31.
+  [
+    "POST",
+    /^\/mcp\/channel\/[^/]+$/,
+    (r, q, s) => r.operations.handleChannelReplyMcp(q, s[2]!, "path"),
+  ],
   [
     "POST",
     /^\/agent-executions\/[^/]+\/mcp$/,

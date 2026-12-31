@@ -116,6 +116,7 @@ async function send(fixture: ReturnType<typeof createFixture>, field = "text") {
       }),
     }),
     fixture.token,
+    "header",
   );
   const body = (await response.json()) as {
     error?: unknown;

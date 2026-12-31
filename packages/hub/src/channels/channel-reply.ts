@@ -1,8 +1,8 @@
 // The hub-side channel-reply MCP tool (E4/E6): the `message` tool a tool-path
 // agent session gets through the control-plane agent-spec resolver. The Hub
-// serves it on its own loopback HTTP server at
-// `POST /mcp/channel/<opaque-capability>`. A local Agent reaches it over
-// loopback; a remote managed Agent presents the unguessable URL capability.
+// serves it at `POST /mcp/channel`; the Agent presents its unguessable
+// capability as `Authorization: Bearer` (`channel-reply-endpoint.ts`, which also
+// owns the legacy `/mcp/channel/<capability>` compat route).
 //
 // The tool posts through the SAME outbound seam the relay uses (the
 // vertical's `sendText` via the supervisor's `postFor`) and records a
@@ -27,6 +27,7 @@ import { ChannelStore } from "../db/channels.js";
 import type { Database } from "../db/types.js";
 import { registerResponseLifecycle } from "../http/response-lifecycle.js";
 import { reportFailure } from "../failures/index.js";
+import type { ChannelReplyTokenSource } from "./channel-reply-endpoint.js";
 import {
   CHANNEL_REPLY_TOOL_NAME,
   type ChannelReplyBindingRef,
@@ -114,6 +115,8 @@ export interface ChannelReplyMcp {
     maxBytes: number,
   ): AsyncIterable<Buffer>;
   resolveCapability(token: string): ChannelReplyCapability | undefined;
+  /** Whether `token` may come from a URL path (`channel-reply-endpoint.ts`). Absent = never. */
+  admitsPathToken?(token: string): boolean;
   /** The per-turn output ceiling for a capability with no durable budget (the
    * channel binding path). Absent = that path posts unbounded. */
   reserveTurnOutput?(token: string): ChannelReplyTurnOutput | undefined;
@@ -133,15 +136,19 @@ export interface ChannelReplyLogger {
 
 export interface ChannelReplyServer {
   /** True for a known, unexpired server-side capability (bound or pending). */
-  accepts?(token: string): boolean;
-  /** One MCP request against `/mcp/channel/<opaque-capability>`. */
-  handle(request: Request, token: string): Promise<Response>;
+  accepts?(token: string, source: ChannelReplyTokenSource): boolean;
+  /** One MCP request; `source` says where the request carried its token. */
+  handle(request: Request, token: string, source: ChannelReplyTokenSource): Promise<Response>;
 }
 
 export function createChannelReplyServer(mcp: ChannelReplyMcp): ChannelReplyServer {
+  // A path token the Hub does not admit counts as no token: the same answer as a wrong one.
+  const admitted = (token: string, source: ChannelReplyTokenSource) =>
+    source === "header" || mcp.admitsPathToken?.(token) === true ? token : "";
   return {
-    accepts: (token) => mcp.resolveCapability(token) !== undefined,
-    async handle(request, token) {
+    accepts: (token, source) => mcp.resolveCapability(admitted(token, source)) !== undefined,
+    async handle(request, presented, source) {
+      const token = admitted(presented, source);
       const server = new Server(
         { name: "clisbot-hub-channel-reply", version: "1.0.0" },
         { capabilities: { tools: {} } },

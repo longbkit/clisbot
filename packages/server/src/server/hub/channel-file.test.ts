@@ -66,6 +66,34 @@ it("rejects a different session capability, missing agent, oversized file and di
   ).rejects.toThrow("ENOENT");
 });
 
+it("verifies the capability an agent was given as an Authorization header, its URL holding no token", async () => {
+  const { bytes, request } = await fixture();
+  const headerConfig = {
+    mcpServers: {
+      channel_reply: {
+        type: "http" as const,
+        url: "https://hub.test/mcp/channel",
+        headers: { Authorization: "Bearer session-token" },
+      },
+    },
+  };
+  const first = await readChannelFileChunk(headerConfig, request);
+  expect(first.size).toBe(bytes.length);
+  await expect(
+    readChannelFileChunk(
+      {
+        mcpServers: {
+          channel_reply: {
+            ...headerConfig.mcpServers.channel_reply,
+            headers: { Authorization: "Bearer other" },
+          },
+        },
+      },
+      request,
+    ),
+  ).rejects.toThrow("Channel file access does not belong to this agent session");
+});
+
 it("refuses a changed file between chunks", async () => {
   const { file, request } = await fixture();
   const first = await readChannelFileChunk(config, request);

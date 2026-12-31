@@ -177,7 +177,11 @@ export interface HubOperations {
   handleUserAdd(request: Request): Promise<Response>;
   handleUserEdit(request: Request, username: string): Promise<Response>;
   // COMPAT(clisbot-control-plane): the tool-path channel-reply MCP endpoint.
-  handleChannelReplyMcp(request: Request, token: string): Promise<Response>;
+  handleChannelReplyMcp(
+    request: Request,
+    token: string,
+    source: import("./channels/channel-reply-endpoint.js").ChannelReplyTokenSource,
+  ): Promise<Response>;
 }
 
 export interface HubApplication {
@@ -470,8 +474,8 @@ export function createHubApplication(options: HubRuntimeOptions): HubApplication
     handleUserShow: (request, username) => channelControlPlane.showUser(request, username),
     handleUserAdd: (request) => channelControlPlane.addUser(request),
     handleUserEdit: (request, username) => channelControlPlane.editUser(request, username),
-    handleChannelReplyMcp: (request, token) =>
-      channelControlPlane.handleChannelReplyMcp(request, token),
+    handleChannelReplyMcp: (request, token, source) =>
+      channelControlPlane.handleChannelReplyMcp(request, token, source),
   };
   return { hub, operations, publicApi, publicOperations, configurationForProject: storeForProject };
 }

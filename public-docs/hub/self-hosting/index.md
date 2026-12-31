@@ -78,6 +78,12 @@ This preserves per-client quotas while rejecting IP headers from other peers.
 Changing the public origin requires updating callback and webhook settings in
 the provider apps. The app's Hub settings generate URLs for that public origin.
 
+Agents send their channel reply credential to `/mcp/channel` in an
+`Authorization` header, which proxies do not log by default. Sessions created by
+a Hub before 2.2.6 still call `/mcp/channel/<token>` until that token expires
+(within 7 days of the upgrade); mask that path in access logs, or set
+`CLISBOT_HUB_CHANNEL_MCP_PATH_TOKENS=off` to refuse those calls at once.
+
 ## PostgreSQL
 
 Set `DATABASE_URL` to use PostgreSQL instead of the embedded database:

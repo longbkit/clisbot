@@ -125,6 +125,9 @@ interface PendingChannelReplyCapability extends Omit<ChannelReplyCapability, "ag
   delivered?: ToolTurnRecord | undefined;
   /** The `expiresAt` the durable row holds, so the sliding TTL writes rarely. */
   persistedExpiresAt: number;
+  /** Issued before the token moved to the `Authorization` header: its URL may
+   * hold it, so it is accepted on the legacy path route and does not slide. */
+  legacyPath?: true | undefined;
 }
 
 /** One durable row: the token's verifier plus the capability's flat facts. */
@@ -142,6 +145,8 @@ export interface ChannelReplyCapabilityRow {
   requesterSenderId: string | null;
   outputBudget: ChannelReplyOutputBudget | null;
   agentId: string | null;
+  /** False for a token that may have been handed out in a URL path. */
+  headerOnly: boolean;
   expiresAt: Date;
 }
 
@@ -179,6 +184,8 @@ export interface ChannelReplyCapabilityRegistryOptions {
   turnOutputMax?: number | undefined;
   store?: ChannelReplyCapabilityBackend | undefined;
   logger?: ChannelReplyCapabilityLogger | undefined;
+  /** Accept a legacy capability's token in the URL path (`CLISBOT_HUB_CHANNEL_MCP_PATH_TOKENS`). */
+  acceptLegacyPathTokens?: boolean | undefined;
 }
 
 /** One reserved channel-path output for the capability's current turn. */
@@ -193,6 +200,8 @@ export interface ChannelReplyCapabilityService {
   issue(input: ChannelReplyCapabilityInput): string;
   bind(token: string, agentId: string): boolean;
   resolve(token: string, organizationId: string): ChannelReplyCapability | undefined;
+  /** Whether `token` may be taken from a legacy `/mcp/channel/<token>` URL. */
+  admitsPathToken(token: string): boolean;
   /**
    * Point the Agent's capabilities at the turn now running. Every inbound that
    * steers a bound session calls this before the prompt goes out; the tool's
@@ -266,6 +275,7 @@ export class ChannelReplyCapabilityRegistry implements ChannelReplyCapabilitySer
   private readonly turnOutputMax: number;
   private readonly store: ChannelReplyCapabilityBackend | undefined;
   private readonly logger: ChannelReplyCapabilityLogger | undefined;
+  private readonly acceptLegacyPathTokens: boolean;
   private pending: Promise<void> = Promise.resolve();
   private failure: unknown;
   private hydrated: boolean;
@@ -277,6 +287,7 @@ export class ChannelReplyCapabilityRegistry implements ChannelReplyCapabilitySer
     this.turnOutputMax = options.turnOutputMax ?? DEFAULT_CHANNEL_REPLY_TURN_OUTPUT_MAX;
     this.store = options.store;
     this.logger = options.logger;
+    this.acceptLegacyPathTokens = options.acceptLegacyPathTokens ?? true;
     // Without a durable store the map is the whole truth from the start.
     this.hydrated = this.store === undefined;
     if (!Number.isFinite(this.ttlMs) || this.ttlMs <= 0) {
@@ -551,7 +562,21 @@ export class ChannelReplyCapabilityRegistry implements ChannelReplyCapabilitySer
    * has moved a tenth of the TTL past what the row holds — an MCP request must
    * not cost a database write.
    */
+  /**
+   * True when `token` may be taken from a `/mcp/channel/<token>` URL: only a
+   * capability issued before tokens moved to the `Authorization` header, and
+   * only while the operator allows it. A header-issued token in a path is
+   * refused like an unknown one, so a token copied out of a log never works.
+   */
+  admitsPathToken(token: string): boolean {
+    if (!this.acceptLegacyPathTokens) return false;
+    return this.active(channelReplyCapabilityHash(token))?.legacyPath === true;
+  }
+
   private slide(hash: string, capability: PendingChannelReplyCapability): void {
+    // COMPAT(channelMcpPathToken): a legacy token keeps its stored expiry, so every
+    // path-delivered token is gone at most one TTL after the header release.
+    if (capability.legacyPath) return;
     capability.expiresAt = this.now() + this.ttlMs;
     if (capability.expiresAt - capability.persistedExpiresAt < this.ttlMs / 10) return;
     capability.persistedExpiresAt = capability.expiresAt;
@@ -597,6 +622,7 @@ function toRow(hash: string, capability: PendingChannelReplyCapability): Channel
     requesterSenderId: capability.requesterSenderId ?? null,
     outputBudget: capability.outputBudget ?? null,
     agentId: capability.agentId,
+    headerOnly: capability.legacyPath !== true,
     expiresAt: new Date(capability.expiresAt),
   };
 }
@@ -631,5 +657,6 @@ function fromRow(
     turn: { posted: 0, inFlight: 0, max: turnOutputMax },
     expiresAt: row.expiresAt.getTime(),
     persistedExpiresAt: row.expiresAt.getTime(),
+    ...(row.headerOnly ? {} : { legacyPath: true as const }),
   };
 }

@@ -46,6 +46,7 @@ export class ChannelReplyCapabilityStore implements ChannelReplyCapabilityBacken
         requesterSenderId: row.requesterSenderId,
         outputBudget: row.outputBudget,
         agentId: row.agentId,
+        headerOnly: row.headerOnly,
         expiresAt: row.expiresAt,
       })
       .onConflictDoUpdate({
@@ -106,6 +107,7 @@ function toCapabilityRow(
     requesterSenderId: row.requesterSenderId,
     outputBudget: row.outputBudget,
     agentId: row.agentId,
+    headerOnly: row.headerOnly,
     expiresAt: row.expiresAt,
   };
 }

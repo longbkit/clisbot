@@ -273,6 +273,94 @@ describe("channel reply capabilities across a Hub restart", () => {
   });
 });
 
+describe("the channel reply capability travels in the Authorization header, not the URL", () => {
+  // Security report 2026-12-01: `/mcp/channel/<token>` URLs landed in edge access logs readable
+  // without auth (~836 tokens in 7 days). Each token can post into its conversation for days.
+
+  /** A capability issued before tokens moved to the header: its Agent holds the path URL. */
+  async function legacyToken(options: { now?: () => number; ttlMs?: number } = {}) {
+    const minted = new ChannelReplyCapabilityRegistry({ store, ...options });
+    const token = minted.issue(capabilityInput());
+    assert.equal(minted.bind(token, `agent-legacy-${token.slice(0, 6)}`), true);
+    await minted.flush();
+    // What the migration leaves on a row written by the previous release.
+    await bundle.runtime.query(`update channel_reply_capabilities set header_only = false`);
+    return token;
+  }
+
+  function serverOver(registry: ChannelReplyCapabilityRegistry) {
+    return createChannelReplyServer({
+      organizationId: ORGANIZATION_ID,
+      store: fakeDeliveryStore(),
+      resolveCapability: (candidate) => registry.resolve(candidate, ORGANIZATION_ID),
+      admitsPathToken: (candidate) => registry.admitsPathToken(candidate),
+      post: async () => ({ ok: true, externalMessageId: "posted" }),
+    });
+  }
+
+  async function toolNames(
+    server: ReturnType<typeof createChannelReplyServer>,
+    token: string,
+    source: "header" | "path",
+  ): Promise<string[]> {
+    const response = await server.handle(
+      new Request("https://hub.test/mcp/channel", {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          accept: "application/json, text/event-stream",
+        },
+        body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/list", params: {} }),
+      }),
+      token,
+      source,
+    );
+    const body = RpcResponseSchema.parse(await response.json());
+    return ((body.result as { tools: { name: string }[] }).tools ?? []).map((tool) => tool.name);
+  }
+
+  it("refuses a header-issued token presented in a URL path, like a wrong one", async () => {
+    const registry = new ChannelReplyCapabilityRegistry({ store });
+    const token = registry.issue(capabilityInput());
+    const server = serverOver(registry);
+
+    assert.deepEqual(await toolNames(server, token, "header"), ["message"]);
+    // A token copied out of an access log must not work on the legacy route.
+    assert.equal(registry.admitsPathToken(token), false);
+    assert.deepEqual(await toolNames(server, token, "path"), []);
+    assert.equal(server.accepts?.(token, "path"), false);
+    assert.equal(server.accepts?.(token, "header"), true);
+  });
+
+  it("keeps a capability issued before the upgrade working on its path URL until it expires", async () => {
+    let now = 50_000;
+    const ttlMs = 1_000;
+    const token = await legacyToken({ now: () => now, ttlMs });
+    const restored = new ChannelReplyCapabilityRegistry({ store, ttlMs, now: () => now });
+    await restored.hydrate();
+    const server = serverOver(restored);
+
+    assert.deepEqual(await toolNames(server, token, "path"), ["message"]);
+    // It no longer slides, so the compat window closes one TTL after the upgrade at the latest.
+    now = 50_900;
+    assert.deepEqual(await toolNames(server, token, "path"), ["message"]);
+    now = 51_001;
+    assert.deepEqual(await toolNames(server, token, "path"), []);
+    assert.equal(restored.admitsPathToken(token), false);
+  });
+
+  it("refuses every path token when CLISBOT_HUB_CHANNEL_MCP_PATH_TOKENS=off", async () => {
+    const token = await legacyToken();
+    const restored = new ChannelReplyCapabilityRegistry({ store, acceptLegacyPathTokens: false });
+    await restored.hydrate();
+    const server = serverOver(restored);
+
+    assert.deepEqual(await toolNames(server, token, "path"), []);
+    // The same legacy token in the header still works: only the URL form is cut.
+    assert.deepEqual(await toolNames(server, token, "header"), ["message"]);
+  });
+});
+
 function capabilityInput(overrides: { turnId?: string } = {}) {
   return {
     ...overrides,
@@ -308,7 +396,7 @@ function fakeOutputStore(): NonNullable<
 }
 
 async function call(
-  server: { handle(request: Request, token: string): Promise<Response> },
+  server: { handle(request: Request, token: string, source: "header" | "path"): Promise<Response> },
   token: string,
   method: string,
   params?: Record<string, unknown>,
@@ -323,6 +411,7 @@ async function call(
       body: JSON.stringify({ jsonrpc: "2.0", id: 1, method, ...(params ? { params } : {}) }),
     }),
     token,
+    "header",
   );
   return RpcResponseSchema.parse(await response.json()) as {
     result: unknown;

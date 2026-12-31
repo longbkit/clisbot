@@ -1,5 +1,9 @@
 import { workflowSessionIdentity } from "./workflow-session-identity.js";
 import {
+  channelReplyMcpServer,
+  type ChannelReplyMcpServer,
+} from "../channels/channel-reply-endpoint.js";
+import {
   buildExecutionCapabilityMcpServer,
   deriveAgentExecutionCompletionToken,
   hashAgentExecutionCompletionToken,
@@ -2156,10 +2160,7 @@ async function buildCreateAgentOptions(
       ...(channelTool === undefined
         ? {}
         : {
-            [CHANNEL_REPLY_MCP_SERVER_NAME]: {
-              type: "http" as const,
-              url: channelTool.url,
-            },
+            [CHANNEL_REPLY_MCP_SERVER_NAME]: channelTool.mcpServer,
           }),
     },
     toolPolicy: {
@@ -2197,7 +2198,7 @@ function workflowChannelTool(
   capabilities?: ChannelReplyCapabilityService,
 ):
   | {
-      url: string;
+      mcpServer: ChannelReplyMcpServer;
       template: string | null;
       channel: SupportedChannelName;
       capabilityToken: string;
@@ -2256,7 +2257,7 @@ function workflowChannelTool(
     outputBudget: { executionId, type: output.type, max: output.max },
   });
   return {
-    url: `${publicBaseUrl.replace(/\/$/u, "")}/mcp/channel/${capabilityToken}`,
+    mcpServer: channelReplyMcpServer(publicBaseUrl, capabilityToken),
     template,
     channel: name,
     capabilityToken,
