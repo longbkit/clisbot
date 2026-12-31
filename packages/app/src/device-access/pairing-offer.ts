@@ -38,14 +38,15 @@ export async function appDevicePairingOffer(
   return result;
 }
 
-/** A Hub invitation approved by this device as the Hub's instance operator. */
+/** A Hub invitation approved by this device's account, when the Hub lets it invite. */
 export async function approvedHubOffer(profile: HubProfile): Promise<HubDeviceOffer> {
   if (profile.authentication === "oauth")
     throw new Error(i18n.t("hub.connection.errors.operatorMustApprove"));
   const transport = new PairedHubTransport(profile);
   try {
     const capabilities = await readHubDeviceCapabilities(transport);
-    if (capabilities.hubId !== profile.hubId || !capabilities.canManageDevices)
+    const canInvite = capabilities.canInviteDevices ?? capabilities.canManageDevices;
+    if (capabilities.hubId !== profile.hubId || !canInvite)
       throw new Error(i18n.t("hub.connection.errors.operatorMustApprove"));
     const response = await transport.request("/api/auth/clisbot/device/invitations", {
       method: "POST",

@@ -58,13 +58,14 @@ function client(mode: "off" | "external") {
   };
   return { value, typed: value as unknown as DaemonClient };
 }
-function capabilities(canManageDevices: boolean) {
+function capabilities(canManageDevices: boolean, canInviteDevices?: boolean) {
   return Response.json({
     hubId: profile.hubId,
     paired: true,
     loginRequired: false,
     accountAuthentication: "personal",
     canManageDevices,
+    ...(canInviteDevices === undefined ? {} : { canInviteDevices }),
     canConfigureLogin: canManageDevices,
   });
 }
@@ -109,6 +110,15 @@ test("an unrelated Hub is never paired merely because it is selected in the app"
   ).rejects.toThrow("Hub and sign in");
   expect(state.request).not.toHaveBeenCalled();
   expect(daemon.value.getDaemonPairingOffer).toHaveBeenCalledOnce();
+});
+
+test("an organization admin the Hub lets invite can pair a device without managing devices", async () => {
+  state.request
+    .mockResolvedValueOnce(capabilities(false, true))
+    .mockResolvedValueOnce(Response.json(hubGrant));
+  const daemon = client("external");
+  const result = await appDevicePairingOffer(daemon.typed, [profile]);
+  expect(parseDevicePairingOfferFromUrl(result.url)?.hub).toMatchObject({ pairing: hubGrant });
 });
 
 test("a paired Hub member cannot mint another device's owner invitation", async () => {

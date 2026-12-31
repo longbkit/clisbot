@@ -577,6 +577,8 @@ clisbot hub login-policy off --home /path/to/home
 `on` also requires an existing login method. `off` requires a persisted personal owner; it
 cannot turn an arbitrary team Hub into anonymous owner access. Remote policy/device management
 requires instance-operator capability, not merely ownership of one organization.
+One exception: on a Hub that requires sign-in and has finished owner setup, organization owners and
+admins may create a device invitation. Such an invitation only reaches the sign-in screen.
 
 Starting a fresh Hub with `CLISBOT_HUB_LOGIN_REQUIRED=true` still prints a combined pairing QR,
 but reports `enrollment: account-approval-required`. Pair, complete the first-operator/account

@@ -1,4 +1,6 @@
-import { expect, test } from "vitest";
+import { setFlagsFromString } from "node:v8";
+import { runInNewContext } from "node:vm";
+import { expect, test, vi } from "vitest";
 import { z } from "zod";
 import { randomBytes } from "node:crypto";
 import { createDeviceKey } from "@clisbot/device-access/proof";
@@ -243,6 +245,81 @@ test("owner setup claims serialize and token authority never comes from pairing 
       (await hub.runtime.query(`select * from "user" where is_instance_operator`)).rowCount,
     ).toBe(1);
     expect((await hub.runtime.query(`select * from organization`)).rowCount).toBe(1);
+  } finally {
+    await hub.close();
+  }
+}, 60_000);
+
+test("an organization admin can invite a device to a sign-in Hub without operator device rights", async () => {
+  const hub = await testHub({ bootstrap: true });
+  try {
+    const key = createDeviceKey(randomBytes(32));
+    const challenge = await readJson(
+      await hub.auth.handle(
+        jsonRequest(DEVICE + "/login-challenge", { publicKey: key.publicKey, label: "Phone" }),
+      ),
+      loginChallengeSchema,
+    );
+    const login = await hub.auth.handle(
+      hub.request(key, "login:" + challenge.challengeId, LOGIN, "POST", {
+        email: "owner@example.test",
+        password: TEST_PASSWORD,
+      }),
+    );
+    const { credentialId } = credentialSchema.parse(
+      JSON.parse(login.headers.get("x-clisbot-device-credential")!),
+    );
+    const cookie = accountCookie(login);
+    const call = (path: string, method = "GET", data?: unknown) =>
+      hub.auth.handle(hub.request(key, credentialId, DEVICE + path, method, data, cookie));
+    // The first state read selects the account's organization, as the app does after sign-in.
+    const state = "/api/auth/clisbot/state";
+    await hub.auth.handle(hub.request(key, credentialId, state, "GET", undefined, cookie));
+    await hub.runtime.query(`update "user" set is_instance_operator = false`);
+
+    await hub.runtime.query(`update member set role = 'admin'`);
+    expect(await (await call("/capabilities")).json()).toMatchObject({
+      canInviteDevices: true,
+      canManageDevices: false,
+    });
+    expect((await call("/invitations", "POST", {})).status).toBe(200);
+    expect((await call("/devices")).status).toBe(403);
+
+    // Login is turned off while the admin's request is being checked: still no owner grant.
+    vi.spyOn(hub.devices, "setupStatus").mockImplementationOnce(async () => {
+      await hub.devices.authority.setLoginRequired(false);
+      return "ready";
+    });
+    expect((await call("/invitations", "POST", {})).status).toBe(200);
+    expect((await hub.devices.authority.info()).loginRequired).toBe(false);
+    const grants = await hub.runtime.query<{ grant: string }>(
+      `select i->>'grant' as "grant" from device_authority, jsonb_array_elements(state->'invitations') i`,
+    );
+    expect(grants.rows).toEqual([{ grant: "login" }, { grant: "login" }]);
+    expect((await call("/invitations", "POST", {})).status).toBe(403);
+    await hub.devices.authority.setLoginRequired(true);
+
+    await hub.runtime.query(`update member set role = 'member'`);
+    expect(await (await call("/capabilities")).json()).toMatchObject({ canInviteDevices: false });
+    expect((await call("/invitations", "POST", {})).status).toBe(403);
+  } finally {
+    await hub.close();
+  }
+}, 60_000);
+
+test("a verified request body stays readable after garbage collection", async () => {
+  const hub = await testHub({ bootstrap: true });
+  try {
+    setFlagsFromString("--expose-gc");
+    const collect = z.function().parse(runInNewContext("gc"));
+    const { key, credentialId } = await hub.pair();
+    const request = hub.request(key, credentialId, DEVICE + "/invitations", "POST", {});
+    await hub.devices.prepare(request);
+    for (let turn = 0; turn < 5; turn++) {
+      await new Promise((resolve) => setTimeout(resolve, 5));
+      collect();
+    }
+    expect(await request.json()).toEqual({});
   } finally {
     await hub.close();
   }

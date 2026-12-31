@@ -158,10 +158,10 @@ async function deviceOperation(
     return enrollmentToken(devices, localOperator);
   if (path === "/capabilities" && request.method === "GET")
     return deviceCapabilities(request, auth, devices);
-  if (!localOperator && !(await auth.resolveAccount(request)).isInstanceOperator)
-    return Response.json({ error: "instance_operator_required" }, { status: 403 });
+  const operator = localOperator || (await auth.resolveAccount(request)).isInstanceOperator;
   if (path === "/invitations" && request.method === "POST")
-    return createInvitation(request, devices);
+    return createInvitation(request, auth, devices, operator);
+  if (!operator) return operatorRequired();
   if (path === "/setup-grants" && request.method === "POST")
     return createSetupApproval(request, devices);
   if (path === "/devices" && request.method === "GET")
@@ -181,6 +181,22 @@ async function deviceOperation(
   if (path === "/owner-login" && request.method === "POST")
     return attachOwnerLogin(request, devices);
   return deviceMutation(request, path, devices);
+}
+
+/**
+ * On a Hub that requires sign-in an invitation only lets a device reach the sign-in screen, so
+ * organization owners and admins may create one. Elsewhere it grants the device owner authority.
+ */
+async function canInviteDevices(
+  request: Request,
+  auth: AuthServer,
+  devices: HubDeviceAccess,
+): Promise<boolean> {
+  if ((await auth.resolveAccount(request)).isInstanceOperator) return true;
+  if (!(await devices.authority.info()).loginRequired) return false;
+  if ((await devices.setupStatus()) !== "ready") return false;
+  const access = await auth.resolveOrganizationAccess(request).catch(() => undefined);
+  return access?.capabilities.manageResources ?? false;
 }
 
 async function createSetupApproval(request: Request, devices: HubDeviceAccess): Promise<Response> {
@@ -224,6 +240,10 @@ async function deviceMutation(
   return Response.json({ ok: true });
 }
 
+function operatorRequired(): Response {
+  return Response.json({ error: "instance_operator_required" }, { status: 403 });
+}
+
 function pairingRequired(): Response {
   return Response.json({ error: "paired_device_required" }, { status: 401 });
 }
@@ -255,6 +275,7 @@ async function deviceCapabilities(
     loginRequired: info.loginRequired,
     accountAuthentication: accountAuthentication(account?.session.id),
     canManageDevices: operator,
+    canInviteDevices: await canInviteDevices(request, auth, devices).catch(() => false),
     canConfigureLogin: operator,
     ...(operator ? { ownerLoginConfigured: await devices.ownerLoginConfigured() } : {}),
     organization: account?.organization ?? null,
@@ -272,7 +293,13 @@ async function enrollmentToken(
   return Response.json({ token: await devices.localEnrollment() }, { status: 201 });
 }
 
-async function createInvitation(request: Request, devices: HubDeviceAccess): Promise<Response> {
+async function createInvitation(
+  request: Request,
+  auth: AuthServer,
+  devices: HubDeviceAccess,
+  operator: boolean,
+): Promise<Response> {
+  if (!operator && !(await canInviteDevices(request, auth, devices))) return operatorRequired();
   const body = z
     .object({ label: z.string().max(80).optional(), ttlMs: z.number().int().optional() })
     .strict()
@@ -281,6 +308,8 @@ async function createInvitation(request: Request, devices: HubDeviceAccess): Pro
     await devices.createInvitation({
       ...(body.label === undefined ? {} : { label: body.label }),
       ...(body.ttlMs === undefined ? {} : { ttlMs: body.ttlMs }),
+      // The login policy can change after the permission check; never let that widen the grant.
+      ...(operator ? {} : { grant: "login" }),
     }),
   );
 }
