@@ -189,6 +189,31 @@ test("cancel_agent_request reports refusal only through its response", async () 
   ]);
 });
 
+test("cancel_agent_request succeeds for a stored agent that is not loaded", async () => {
+  const agentId = "11111111-1111-4111-8111-111111111111";
+  const messages: SessionOutboundMessage[] = [];
+  const cancelAgentRun = vi.fn();
+  const session = createSessionForTest({
+    messages,
+    agentManager: { getAgent: vi.fn(() => null), cancelAgentRun },
+    agentStorage: { get: async () => createStoredAgentRecord({ id: agentId, cwd: "/tmp/repo" }) },
+  });
+
+  await session.handleMessage({
+    type: "cancel_agent_request",
+    agentId,
+    requestId: "cancel-unloaded",
+  });
+
+  expect(cancelAgentRun).not.toHaveBeenCalled();
+  expect(messages).toEqual([
+    {
+      type: "cancel_agent_response",
+      payload: { requestId: "cancel-unloaded", agentId, agent: null, error: null },
+    },
+  ]);
+});
+
 test("legacy cancel_agent_request reports refusal through the activity log", async () => {
   const agentId = "11111111-1111-4111-8111-111111111111";
   const messages: SessionOutboundMessage[] = [];
