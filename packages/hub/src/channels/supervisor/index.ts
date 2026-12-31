@@ -58,7 +58,7 @@ import {
 } from "../install/install-channel.js";
 import { ProvisionError } from "../install/provision-main.js";
 import { loadChannelPins, type ChannelPinEntry } from "../install/pins.js";
-import { isChannelsEnabled } from "../loader/channel-gate.js";
+import { isChannelsEnabled, isInboundFileStagingEnabled } from "../loader/channel-gate.js";
 import {
   accountDrainConcurrency,
   createChannelIngressDrain,
@@ -1821,7 +1821,9 @@ class ChannelSupervisorImpl implements ChannelSupervisor {
   ): Promise<DaemonConnection> {
     const steerTargets = this.store.steerTargets.forOrganization(snapshot.organizationId);
     // The Host may not share this Hub's filesystem: downloaded files are written to it.
-    const inboundFilesDir = this.downloadsDir(handle);
+    const inboundFilesDir = isInboundFileStagingEnabled(this.env)
+      ? this.downloadsDir(handle)
+      : undefined;
     const host = await this.resolveEnrolledHost(compiled, snapshot);
     if (host !== undefined) {
       this.logger.info?.("channel drives its Host over the Host's own connection", {
